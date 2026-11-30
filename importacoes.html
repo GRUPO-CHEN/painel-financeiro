@@ -2294,7 +2294,8 @@ async function conciliarErp(p) {
   const substituir = g => pagamentosDe(g).filter(c => !ehCambio(c) && ((!c.pago && (String(c.observacao || '').startsWith(OBS_NUM_EST) || String(c.observacao || '').startsWith(OBS_SALDO))) || String(c.observacao || '').startsWith(OBS_ERP)));
   // o que ainda vai chegar (ex.: frete sem título no ERP): continua no fluxo como saldo previsto
   const temFreteErp = linhas.some(l => l.tipo === 'frete');
-  const fretesEst = g => { const r0 = g.estimativa && g.estimativa.resultado; return r0 ? nz(r0.frete_brl) + nz(r0.frete_nacional) : 0; };
+  // DHL (courier) cobra frete e impostos no mesmo documento: não sobra frete a chegar
+  const fretesEst = g => { const e0 = g.estimativa, r0 = e0 && e0.resultado; return r0 && e0.cenario !== 'dhl' ? nz(r0.frete_brl) + nz(r0.frete_nacional) : 0; };
   const falta = grupo.map((g, i) => { const v = Math.round((nac(g) ? nac(g) - tot[i] : (temFreteErp ? 0 : fretesEst(g))) * 100) / 100; return v >= 1 ? v : 0; });   // centavos de arredondamento não viram saldo
   const datas = linhas.map(l => l.vencimento).filter(Boolean).sort();
   const dataFalta = datas.length ? datas[datas.length - 1] : hojeISO();
