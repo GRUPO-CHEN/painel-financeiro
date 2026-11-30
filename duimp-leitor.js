@@ -90,6 +90,9 @@ function lerExtrato(texto) {
   };
   if (d.frete_usd == null) d.frete_usd = num(m(new RegExp('\\nFrete:?\\s*DOLAR[^\\n]*?' + V, 'i')));
   if (d.numero) d.numero = d.numero.replace(/\s/g, '');
+  // taxa do dólar: se o OCR não pegou a linha de moedas, sai do VMLE ou do frete (R$ ÷ US$)
+  if (!d.taxa && d.vmle_usd && d.vmle_brl) d.taxa = Math.round(d.vmle_brl / d.vmle_usd * 10000) / 10000;
+  if (!d.taxa && d.frete_usd && d.frete_brl) d.taxa = Math.round(d.frete_brl / d.frete_usd * 10000) / 10000;
   // adições: "Adição: 26/0955608-9 / 001"
   const partes = t.split(/Adi[çc][ãa]o:?\s*[\d\/.\s-]+?\/\s*(\d{3})\b/i);
   for (let i = 1; i < partes.length; i += 2) {

@@ -2125,18 +2125,25 @@ async function lerDocsDuimp(p) {
   const grupo = doEmbarque(p);
   const m = abrirModal(`<h2>Ler documentos da DUIMP${grupo.length > 1 ? ` · embarque ${esc(p.embarque)} (${grupo.length} processos)` : ''}</h2>
     <div class="nota" style="margin-bottom:8px">Anexe o <b>extrato da DUIMP/DI</b> e o <b>relatório de despesas do despachante</b> (PDF, pode escolher os dois juntos). A leitura é feita aqui no navegador e nada é gravado antes de você conferir.</div>
-    <input type="file" id="dArq" accept="application/pdf,.pdf" multiple>
+    <div class="calc-grade" style="margin-bottom:4px">
+      <label><span>1 · Extrato da DUIMP / DI</span><input type="file" class="dArq" data-tipo="duimp" accept="application/pdf,.pdf"></label>
+      <label><span>2 · Relatório de despesas do despachante</span><input type="file" class="dArq" data-tipo="despesas" accept="application/pdf,.pdf"></label>
+    </div>
+    <div class="nota" id="dDocs"></div>
     <div class="nota" id="dMsg" style="margin-top:8px"></div>
     <div id="dRes"></div>
     <div class="rodape"><button class="btn" data-fechar>Fechar</button><button class="btn-pri" id="dGravar" hidden>Gravar</button></div>`);
   m.querySelector('.modal').style.maxWidth = '1180px';
   const msg = t => { m.querySelector('#dMsg').innerHTML = t; };
-  m.querySelector('#dArq').onchange = async e => {
+  let di = null, rd = null;   // o que já foi lido fica guardado: dá para escolher um documento de cada vez
+  const docs = () => { m.querySelector('#dDocs').innerHTML = `Extrato: ${di ? '<span class="verde">lido (' + esc(di.arquivo) + ')</span>' : '<span class="verm">falta</span>'} · Relatório de despesas: ${rd ? '<span class="verde">lido (' + esc(rd.arquivo) + ')</span>' : '<span class="verm">falta</span>'}`; };
+  docs();
+  m.querySelectorAll('.dArq').forEach(inp => inp.onchange = async e => {
     const arqs = [...e.target.files]; if (!arqs.length) return;
     m.querySelector('#dRes').innerHTML = ''; m.querySelector('#dGravar').hidden = true;
     try {
-      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130'); }
-      const L = window.DuimpLeitor; let di = null, rd = null;
+      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130b'); }
+      const L = window.DuimpLeitor;
       for (const a of arqs) {
         msg(`lendo ${esc(a.name)}…`);
         const doc = await L.lerPdf(a, t => msg(esc(t)));
@@ -2145,6 +2152,8 @@ async function lerDocsDuimp(p) {
         else if (tipo === 'despesas') rd = { ...L.lerDespesas(doc.paginas), arquivo: a.name };
         else msg(`não reconheci ${esc(a.name)} (nem extrato da DUIMP/DI, nem relatório de despesas)`);
       }
+      docs();
+      if (di && !rd) return msg('Extrato lido. Agora escolha o <b>relatório de despesas</b> no campo 2 (sem ele, as despesas ficam zeradas).');
       if (!di || !di.adicoes.length) return msg(di ? 'Li o extrato, mas não achei as adições. Confira se é o extrato completo da DUIMP/DI.' : 'Falta o extrato da DUIMP/DI (é dele que saem as adições).');
       const procs = grupo.map(g => ({ id: g.id, fornecedor: g.fornecedor, fob_usd: g.fob_usd, itens: (g.estimativa && g.estimativa.itens) || [] }));
       const casa = L.casarAdicoes(di.adicoes, procs);
@@ -2159,7 +2168,7 @@ async function lerDocsDuimp(p) {
       msg(`Lido: extrato ${esc(di.numero || '')}${di.ocr ? ' (pela imagem, OCR: confira os números)' : ''}${rd ? ` · relatório de despesas ${esc(rd.rd || '')}` : ' · <span class="verm">sem relatório de despesas: as despesas ficam zeradas (preencha abaixo)</span>'}`);
       desenharDuimp(m, st);
     } catch (err) { msg('<span class="verm">Não consegui ler: ' + esc(err.message) + '</span>'); }
-  };
+  });
 }
 function desenharDuimp(m, st) {
   const L = window.DuimpLeitor, { di, rd, grupo, ad, tot } = st;
@@ -2221,6 +2230,7 @@ function desenharDuimp(m, st) {
   g.onclick = async () => {
     const jaTem = ids.map(id => grupo.find(x => x.id === id)).filter(x => NAC.some(([k]) => x[k] != null && Number(x[k]) !== 0));
     if (jaTem.length && !await confirmar('Substituir nacionalização', `${jaTem.map(x => esc(nomeP(x.id))).join(', ')} já tem valores de nacionalização. Substituir pelos da DUIMP?`, 'Substituir')) return;
+    if (!rd && !await confirmar('Sem relatório de despesas', 'As despesas (SDAS, armazenagem, frete, despachante) vão ficar zeradas. Gravar mesmo assim?', 'Gravar')) return;
     const iso = di.data ? di.data.split('/').reverse().join('-') : null, conc = m.querySelector('#dConc').checked;
     g.disabled = true; g.textContent = 'Gravando…';
     try {
