@@ -940,7 +940,7 @@ function renderFicha(el, p) {
     <div class="topo"><h2>Nacionalização · estimado × realizado</h2>
       ${p.nac_conciliada ? '<span class="tag ok">conciliada</span>' : (temNac(p) ? '<span class="tag aviso">a conciliar</span>' : '')}
       ${estm ? `<span class="nota">estimativa de ${dm(estm.data)} · cenário ${CENARIOS[cenarioV2(estm.cenario, p)]}</span>` : ''}
-      <div class="acoes">${ed ? `<button class="btn btn-mini" id="btnCalc">${estm ? 'Abrir estimativa na calculadora' : 'Fazer estimativa'}</button>${estm && !temNumerario ? '<button class="btn btn-mini" id="btnGerarNum">Gerar numerário previsto</button>' : ''}<button class="btn btn-mini" id="btnNac">Lançar / validar DUIMP</button><button class="btn btn-mini" id="btnLerDuimp" title="Anexe o extrato da DUIMP/DI e o relatório de despesas do despachante: lê os valores e rateia entre os processos do embarque">Ler documentos da DUIMP (PDF)</button>` : ''}</div></div>
+      <div class="acoes">${ed ? `<button class="btn btn-mini" id="btnCalc">${estm ? 'Abrir estimativa na calculadora' : 'Fazer estimativa'}</button>${estm && !temNumerario ? '<button class="btn btn-mini" id="btnGerarNum">Gerar numerário previsto</button>' : ''}<button class="btn btn-mini" id="btnNac">Lançar / validar DUIMP</button><button class="btn btn-mini" id="btnLerDuimp" title="Anexe o extrato da DUIMP/DI e o relatório de despesas do despachante: lê os valores e rateia entre os processos do embarque">Ler documentos da DUIMP (PDF)</button>${podeFechar() ? '<button class="btn btn-mini" id="btnConcErp" title="Busca no ERP as parcelas do título do pedido (200 + pedido) e reparte entre os processos do embarque">Conciliar pagamentos do ERP</button>' : ''}` : ''}</div></div>
     <div class="campos" style="margin-bottom:10px">
       ${campo('DUIMP / AWB', p.di || '—')}${campo('Data DUIMP', dm(p.data_di))}${campo('Protocolo', p.protocolo_di || '—')}
       ${campo('Câmbio DUIMP', TX(p.cambio_di))}${campo('Frete internacional US$', p.frete_usd != null ? F2.format(p.frete_usd) : '—')}
@@ -972,6 +972,7 @@ function renderFicha(el, p) {
   $('#btnNum').onclick = () => formParcela(p, null, 'Numerário');
   $('#btnNac').onclick = () => formNacionalizacao(p);
   if ($('#btnLerDuimp')) $('#btnLerDuimp').onclick = () => lerDocsDuimp(p);
+  if ($('#btnConcErp')) $('#btnConcErp').onclick = () => conciliarErp(p);
   $('#btnCalc').onclick = () => abrirCalculadora(p);
   ligarFluxo(el);
   if ($('#btnTudoFluxo')) $('#btnTudoFluxo').onclick = async () => {
@@ -2245,6 +2246,86 @@ function desenharDuimp(m, st) {
       fecharModal(m); await depoisDeGravar();
       alertaInfo(`Nacionalização gravada em ${ids.length} processo(s) a partir da DUIMP ${esc(di.numero || '')}.`);
     } catch (e) { g.disabled = false; g.textContent = `Gravar nos ${ids.length} processo(s)`; }
+  };
+}
+
+// ======================= Conciliar pagamentos do ERP (título 200 + pedido) com os processos do embarque =======================
+// 20.02.01 numerários → pela nacionalização de cada processo (sem o frete nacional) · 20.02.05 frete nacional → pelo frete nacional
+// 20.02.12 câmbio → não é rateado aqui (fica nas parcelas de câmbio). As parcelas gravadas ficam fora do fluxo: o título já está no contas a pagar do ERP.
+const OBS_ERP = 'ERP título';
+const CONTA_ERP = { '20.02.01': 'numerários', '20.02.05': 'frete nacional', '20.02.12': 'câmbio' };
+function repartirCent(total, pesos) {
+  const t = Math.round((total || 0) * 100), s = pesos.reduce((a, b) => a + b, 0);
+  if (!t) return pesos.map(() => 0);
+  if (!s) return pesos.map((_, i) => i === 0 ? t / 100 : 0);
+  const br = pesos.map(p => t * p / s), base = br.map(Math.floor);
+  let falta = t - base.reduce((a, b) => a + b, 0);
+  br.map((b, i) => [b - Math.floor(b), i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (falta > 0) { base[i]++; falta--; } });
+  return base.map(c => c / 100);
+}
+async function conciliarErp(p) {
+  const grupo = doEmbarque(p);
+  const m = abrirModal(`<h2>Conciliar pagamentos do ERP${grupo.length > 1 ? ` · embarque ${esc(p.embarque)}` : ''}</h2><div class="nota" id="ceMsg">Buscando os títulos no ERP…</div><div id="ceRes"></div>
+    <div class="rodape"><button class="btn" data-fechar>Fechar</button><button class="btn-pri" id="ceGravar" hidden>Gravar</button></div>`);
+  m.querySelector('.modal').style.maxWidth = '1100px';
+  const msg = t => { m.querySelector('#ceMsg').innerHTML = t; };
+  let parc = [];
+  try {
+    const chaves = [...new Map(grupo.map(g => [`${g.empresa}|${g.pedido}`, g])).values()].filter(g => g.pedido);
+    for (const g of chaves) {
+      if (est.demo) { parc.push(...((window.IMP_DEMO && window.IMP_DEMO.titulosErp) || []).filter(x => x.titulo === '200' + String(g.pedido).replace(/\D/g, '')).map(x => ({ ...x, empresa: g.empresa }))); continue; }
+      const { data, error } = await sb.rpc('imp_titulos_pedido', { p_empresa: g.empresa, p_pedido: String(g.pedido) });
+      if (error) throw new Error(error.message);
+      parc.push(...(data || []).map(x => ({ ...x, empresa: g.empresa, valor: Number(x.valor) })));
+    }
+  } catch (e) { return msg('<span class="verm">Não consegui buscar no ERP: ' + esc(e.message) + '</span>'); }
+  if (!parc.length) return msg(`Nenhum título encontrado no ERP para ${[...new Set(grupo.map(g => '200' + String(g.pedido || '').replace(/\D/g, '')))].join(', ')} (contas 20.02). Confira se o título foi lançado com o número 200 + pedido.`);
+  const nac = g => NAC.reduce((s, [k]) => s + nz(g[k]), 0);
+  const semNac = grupo.filter(g => !nac(g));
+  const pesoNum = g => nac(g) - nz(g.frete_nacional) || nz(g.estimativa && g.estimativa.resultado && g.estimativa.resultado.numerario) || nz(g.fob_usd);
+  const pesoFrete = g => nz(g.frete_nacional) || pesoNum(g);
+  const linhas = parc.map(x => {
+    const tipo = x.conta === '20.02.12' ? 'cambio' : x.conta === '20.02.05' ? 'frete' : 'num';
+    const partes = tipo === 'cambio' ? grupo.map(() => 0) : repartirCent(x.valor, grupo.map(tipo === 'frete' ? pesoFrete : pesoNum));
+    return { ...x, tipo, partes };
+  });
+  const tot = grupo.map((_, i) => linhas.reduce((s, l) => s + l.partes[i], 0));
+  const substituir = g => pagamentosDe(g).filter(c => !ehCambio(c) && ((!c.pago && String(c.observacao || '').startsWith(OBS_NUM_EST)) || String(c.observacao || '').startsWith(OBS_ERP)));
+  const nomeG = g => `${g.pedido || ''} · ${g.fornecedor}`;
+  msg(`${linhas.length} parcela(s) do título ${esc([...new Set(linhas.map(l => l.titulo))].join(', '))} no ERP. Numerários repartidos pela nacionalização de cada processo (sem o frete nacional); frete nacional pelo frete nacional de cada um.`);
+  m.querySelector('#ceRes').innerHTML = `
+    <div class="tabela-wrap" style="margin-top:10px"><table><thead><tr><th>Parcela</th><th>Fornecedor</th><th>Conta</th><th>Vencimento</th><th class="n">Valor</th><th>Situação</th>${grupo.map(g => `<th class="n">${esc(nomeG(g))}</th>`).join('')}</tr></thead><tbody>
+      ${linhas.map(l => `<tr><td>${esc(l.titulo)}/${esc(l.parcela)}</td><td>${esc(l.nome || '')}</td><td>${esc(l.conta)} <span class="nota">${CONTA_ERP[l.conta] || ''}</span></td>
+        <td>${dm(l.vencimento)}</td><td class="n">${F2.format(l.valor)}</td><td>${l.pago ? `<span class="verde">pago ${dm(l.dt_pagamento)}</span>` : '<span class="nota">em aberto</span>'}</td>
+        ${l.tipo === 'cambio' ? `<td colspan="${grupo.length}" class="nota">câmbio: concilie na parcela de câmbio do processo</td>` : l.partes.map(v => `<td class="n">${F2.format(v)}</td>`).join('')}</tr>`).join('')}
+      <tr style="font-weight:650"><td colspan="6">Total por processo</td>${tot.map(v => `<td class="n">${F2.format(v)}</td>`).join('')}</tr>
+      <tr><td colspan="6" class="nota">Nacionalização lançada no processo</td>${grupo.map(g => `<td class="n nota">${nac(g) ? F2.format(nac(g)) : '—'}</td>`).join('')}</tr>
+      <tr><td colspan="6" class="nota">Diferença</td>${grupo.map((g, i) => { const d = tot[i] - nac(g); return `<td class="n ${Math.abs(d) < 0.05 ? 'verde' : 'verm'}">${nac(g) ? (Math.abs(d) < 0.005 ? 'ok' : F2.format(d)) : '—'}</td>`; }).join('')}</tr>
+    </tbody></table></div>
+    ${semNac.length ? `<div class="nota verm" style="margin-top:6px">Sem nacionalização lançada (rateio pela estimativa ou FOB): ${semNac.map(g => esc(nomeG(g))).join(', ')}. O ideal é ler os documentos da DUIMP antes.</div>` : ''}
+    <div class="nota" style="margin-top:8px">Ao gravar, cada processo recebe uma parcela de numerário por título (paga ou em aberto, com a data do ERP), no lugar do numerário previsto pela estimativa${grupo.some(g => substituir(g).length) ? ` (${grupo.reduce((s, g) => s + substituir(g).length, 0)} lançamento(s) substituído(s))` : ''}. Elas ficam <b>fora do fluxo de caixa</b>, porque os títulos já estão no contas a pagar do ERP.</div>`;
+  const b = m.querySelector('#ceGravar'); b.hidden = false; b.textContent = `Gravar nos ${grupo.length} processo(s)`;
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Gravando…';
+    try {
+      for (const [i, g] of grupo.entries()) {
+        for (const c of substituir(g)) {
+          if (est.demo) est.cambios = est.cambios.filter(x => x.id !== c.id);
+          else { const { error } = await sb.from('imp_cambios').delete().eq('id', c.id); if (error) throw new Error(error.message); }
+        }
+        let ordem = pagamentosDe(g).length;
+        for (const l of linhas) {
+          const v = l.partes[i]; if (l.tipo === 'cambio' || !v) continue;
+          const pct = l.valor ? nf(2).format(v / l.valor * 100) : '0';
+          await inserirSemRecarregar('imp_cambios', { processo_id: g.id, empresa: g.empresa, tipo: 'Numerário', ordem: ++ordem,
+            valor_previsto_brl: v, valor_brl: l.pago ? v : null, data_prevista: l.vencimento, data_fechamento: l.pago ? l.dt_pagamento : null,
+            pago: !!l.pago, conciliado: !!l.pago, no_fluxo: false,
+            observacao: `${OBS_ERP} ${l.titulo}/${l.parcela} · ${l.nome || ''} · ${l.conta} ${CONTA_ERP[l.conta] || ''} · ${pct}% de ${R(l.valor)}` });
+        }
+      }
+      fecharModal(m); await depoisDeGravar();
+      alertaInfo(`Pagamentos do ERP conciliados em ${grupo.length} processo(s).`);
+    } catch (e) { alertaErro(e.message); b.disabled = false; b.textContent = `Gravar nos ${grupo.length} processo(s)`; }
   };
 }
 
