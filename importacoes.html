@@ -2175,7 +2175,7 @@ function desenharDuimp(m, st) {
   const nomeP = id => { const g = grupo.find(x => x.id === Number(id)); return g ? `${g.pedido || ''} · ${g.fornecedor}` : '—'; };
   const v2 = v => v == null ? '' : nf(2).format(v);
   const ok = (a, b, arred) => a == null || b == null ? '' : Math.abs(a - b) < 0.015 ? '<span class="verde">ok</span>'
-    : arred && Math.abs(a - b) <= 0.1 ? `<span class="nota">${F2.format(a - b)} de arredondamento (rateado pelo valor pago)</span>` : `<span class="verm">difere ${F2.format(a - b)}</span>`;
+    : arred && Math.abs(a - b) <= 0.1 ? `<span class="nota">${F2.format(a - b)} de arredondamento (cálculo por adição × valor pago)</span>` : `<span class="verm">difere ${F2.format(a - b)}</span>`;
   const soma = k => ad.reduce((s, a) => s + (a[k] || 0), 0);
   const r = L.ratear(ad.map(a => ({ ...a, proc: Number(a.proc), icms: a.icms || 0 })), tot);
   const ids = grupo.map(g => g.id).filter(id => r.porProc[id]);
