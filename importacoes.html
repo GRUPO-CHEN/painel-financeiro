@@ -2119,8 +2119,8 @@ function formNacionalizacao(p) {
 
 // ======================= Ler documentos da DUIMP (extrato + relatório de despesas) e ratear entre os processos =======================
 const DUIMP_CAMPOS = [['ii', 'II'], ['ipi', 'IPI'], ['pis', 'PIS'], ['cofins', 'COFINS'], ['icms', 'ICMS'], ['siscomex', 'Taxa Siscomex'], ['afrmm', 'AFRMM'],
-  ['sdas', 'SDAS'], ['armazenagem', 'Armazenagem'], ['frete_brl', 'Frete internacional + liberação (R$)'], ['frete_nacional', 'Frete nacional'],
-  ['despachante', 'Despachante (emissão + adm.)'], ['outras', 'Outras (TED, cobrança, motoboy…)']];
+  ['sdas', 'SDAS'], ['armazenagem', 'Armazenagem'], ['frete_brl', 'Frete internacional + liberação (R$)'], ['frete_nacional', 'Frete nacional (fora do relatório: digite o total)'],
+  ['despachante', 'Despachante (emissão, adm., TED, cobrança)'], ['outras', 'Outras (madeira, Anvisa, motoboy, DARF)']];
 async function lerDocsDuimp(p) {
   const grupo = doEmbarque(p);
   const m = abrirModal(`<h2>Ler documentos da DUIMP${grupo.length > 1 ? ` · embarque ${esc(p.embarque)} (${grupo.length} processos)` : ''}</h2>
@@ -2142,7 +2142,7 @@ async function lerDocsDuimp(p) {
     const arqs = [...e.target.files]; if (!arqs.length) return;
     m.querySelector('#dRes').innerHTML = ''; m.querySelector('#dGravar').hidden = true;
     try {
-      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130b'); }
+      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130c'); }
       const L = window.DuimpLeitor;
       for (const a of arqs) {
         msg(`lendo ${esc(a.name)}…`);
@@ -2162,7 +2162,7 @@ async function lerDocsDuimp(p) {
           ii: rd && rd.ii, ipi: rd && rd.ipi, pis: rd && rd.pis, cofins: rd && rd.cofins,
           icms: (rd && rd.icms) ?? di.icms, siscomex: (rd && rd.siscomex) ?? di.siscomex ?? 0, afrmm: (rd && rd.afrmm) ?? di.afrmm ?? 0,
           sdas: (rd && rd.sdas) || 0, armazenagem: (rd && rd.armazenagem) || 0, frete_brl: (rd && rd.frete_lib) || 0, frete_nacional: (rd && rd.frete_nacional) || 0,
-          despachante: rd ? (rd.emissao || 0) + (rd.adm || 0) : 0, outras: rd ? ['darf', 'madeira', 'anvisa', 'motoboy', 'ted', 'cobranca'].reduce((s, k) => s + (rd[k] || 0), 0) : 0,
+          despachante: rd ? ['emissao', 'adm', 'ted', 'cobranca'].reduce((s, k) => s + (rd[k] || 0), 0) : 0, outras: rd ? ['darf', 'madeira', 'anvisa', 'motoboy'].reduce((s, k) => s + (rd[k] || 0), 0) : 0,
           frete_usd: di.frete_usd || 0 } };
       for (const k of ['ii', 'ipi', 'pis', 'cofins']) if (st.tot[k] == null) st.tot[k] = st.ad.reduce((s, a) => s + (a[k] || 0), 0);
       msg(`Lido: extrato ${esc(di.numero || '')}${di.ocr ? ' (pela imagem, OCR: confira os números)' : ''}${rd ? ` · relatório de despesas ${esc(rd.rd || '')}` : ' · <span class="verm">sem relatório de despesas: as despesas ficam zeradas (preencha abaixo)</span>'}`);
@@ -2184,10 +2184,10 @@ function desenharDuimp(m, st) {
   const totNac = ids.reduce((s, id) => s + nacDe(r.porProc[id]), 0);
   const totRd = rd && rd.total != null ? rd.total + (rd.cobranca || 0) : null;
   const confs = [
-    ['II (adições × pago)', soma('ii'), rd && rd.ii, 1], ['IPI (adições × pago)', soma('ipi'), rd && rd.ipi, 1], ['PIS (adições × pago)', soma('pis'), rd && rd.pis, 1], ['COFINS (adições × pago)', soma('cofins'), rd && rd.cofins, 1],
+    ...['ii', 'ipi', 'pis', 'cofins'].map(k => [`${k.toUpperCase()} (alíquota × VA) × pago`, ids.reduce((s, id) => s + r.porProc[id][k], 0), rd && rd[k], 1]),
     ['Valor aduaneiro (soma das adições × extrato)', soma('va'), di.va_brl], ['Peso líquido (adições × extrato)', soma('peso'), di.peso],
-    ['ICMS calculado × pago', r.icmsCalculado, tot.icms], ['Siscomex extrato × relatório', di.siscomex, rd && rd.siscomex],
-    ['Total rateado × relatório (com cobrança)', totNac, totRd],
+    ['ICMS calculado × pago', r.icmsCalculado, tot.icms, 1], ['Siscomex extrato × relatório', di.siscomex, rd && rd.siscomex],
+    ['Total rateado × relatório (com cobrança, sem frete nacional)', totNac - ids.reduce((s, id) => s + r.porProc[id].frete_nacional, 0), totRd, 1],
   ];
   const outroNum = rd && rd.numero_duimp && di.numero && rd.numero_duimp.replace(/\D/g, '') !== di.numero.replace(/\D/g, '');
   m.querySelector('#dRes').innerHTML = `
@@ -2212,7 +2212,7 @@ function desenharDuimp(m, st) {
       <tr style="font-weight:650"><td>Total nacionalização (R$)</td>${ids.map(id => `<td class="n">${F2.format(nacDe(r.porProc[id]))}</td>`).join('')}<td class="n">${F2.format(totNac)}</td></tr>
       <tr><td class="nota">Base do ICMS (para o rateio das despesas)</td>${ids.map(id => `<td class="n nota">${F2.format(r.porProc[id].base_icms)}</td>`).join('')}<td class="n nota">${F2.format(ids.reduce((s, id) => s + r.porProc[id].base_icms, 0))}</td></tr>
     </tbody></table></div>
-    <div class="nota" style="margin-top:6px">Tributos federais: valor de cada adição · Siscomex e AFRMM: pelo valor aduaneiro · ICMS: base de cada adição pela alíquota, ajustado ao total pago · fretes: por peso líquido · SDAS, armazenagem, despachante e outras: pela base do ICMS.</div>
+    <div class="nota" style="margin-top:6px">Tributos federais: alíquota × valor aduaneiro de cada adição · Siscomex e AFRMM: pelo valor aduaneiro · ICMS: base de cada adição pela alíquota, ajustado ao total pago · fretes: por peso líquido · SDAS, armazenagem, despachante e outras: pela base do ICMS.</div>
     <h2 style="font-size:14px;margin:14px 0 6px">Conferência</h2>
     <div class="tabela-wrap"><table><tbody>${confs.filter(c => c[1] != null && c[2] != null).map(([n, a, b, arred]) => `<tr><td>${n}</td><td class="n">${F2.format(a)}</td><td class="n">${F2.format(b)}</td><td>${ok(a, b, arred)}</td></tr>`).join('')}</tbody></table></div>
     ${semAd.length ? `<div class="nota verm" style="margin-top:6px">Sem adição na DUIMP (não será gravado): ${semAd.map(g => esc(nomeP(g.id))).join(', ')}</div>` : ''}

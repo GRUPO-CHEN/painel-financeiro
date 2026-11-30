@@ -187,16 +187,23 @@ function repartir(total, pesos) {
 }
 // ad: adições com { va, ii, ipi, pis, cofins, peso, vcmv, proc, icms } · tot: { ii, ipi, pis, cofins (pagos, opcionais), siscomex, afrmm, icms, sdas, armazenagem, frete_brl, frete_nacional, despachante, outras, frete_usd }
 function ratear(ad, tot) {
+  // tributos federais de cada adição pela alíquota × valor aduaneiro (IPI sobre VA + II), como na planilha de validação;
+  // sem alíquota lida, fica o valor impresso na adição
+  ad = ad.map(a => {
+    const al = a.aliq || {}, va = a.va || 0, temAl = va && al.ii != null && al.pis != null && al.cofins != null && al.ipi != null;
+    if (!temAl) return a;
+    const ii = r2(al.ii * va);
+    return { ...a, ii, pis: r2(al.pis * va), cofins: r2(al.cofins * va), ipi: r2(al.ipi * (va + ii)) };
+  });
   const vas = ad.map(a => a.va || 0), pesoOk = ad.every(a => a.peso > 0);
   const pPeso = ad.map(a => pesoOk ? a.peso : (a.vcmv || a.va || 0));
   const sisc = repartir(tot.siscomex, vas), afr = repartir(tot.afrmm, vas);
-  const bases = ad.map((a, i) => { const al = a.icms || 0; return al < 1 ? (a.va + a.ii + a.ipi + a.pis + a.cofins + sisc[i] + afr[i]) / (1 - al) : 0; });
+  const bases = ad.map((a, i) => { const al = a.icms || 0; return al < 1 ? r2((a.va + a.ii + a.ipi + a.pis + a.cofins + sisc[i] + afr[i]) / (1 - al)) : 0; });
   const icmsCalc = ad.map((a, i) => bases[i] * (a.icms || 0));
   const somaCalc = icmsCalc.reduce((s, x) => s + x, 0);
-  const icms = tot.icms != null ? repartir(tot.icms, icmsCalc.some(x => x) ? icmsCalc : bases) : icmsCalc.map(r2);
+  const icms = icmsCalc.map(r2);   // ICMS de cada adição pela base "por dentro" (a conferência mostra a diferença para o pago)
   const pBase = bases.some(x => x) ? bases : vas;
-  // tributos federais: o total pago (relatório / DUIMP), repartido pelo valor de cada adição (a soma das adições difere em centavos do total)
-  const fed = Object.fromEntries(['ii', 'ipi', 'pis', 'cofins'].map(k => [k, tot[k] != null ? repartir(tot[k], ad.map(a => a[k] || 0)) : ad.map(a => a[k] || 0)]));
+  const fed = Object.fromEntries(['ii', 'ipi', 'pis', 'cofins'].map(k => [k, ad.map(a => a[k] || 0)]));
   const lin = ad.map((a, i) => ({ proc: a.proc, ii: fed.ii[i], ipi: fed.ipi[i], pis: fed.pis[i], cofins: fed.cofins[i], siscomex: sisc[i], afrmm: afr[i], icms: icms[i], base_icms: bases[i] }));
   for (const [k, pesos] of [['sdas', pBase], ['armazenagem', pBase], ['despachante', pBase], ['outras', pBase], ['frete_brl', pPeso], ['frete_nacional', pPeso], ['frete_usd', pPeso]]) {
     const v = repartir(tot[k], pesos); lin.forEach((l, i) => { l[k] = v[i]; });
