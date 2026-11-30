@@ -940,7 +940,7 @@ function renderFicha(el, p) {
     <div class="topo"><h2>Nacionalização · estimado × realizado</h2>
       ${p.nac_conciliada ? '<span class="tag ok">conciliada</span>' : (temNac(p) ? '<span class="tag aviso">a conciliar</span>' : '')}
       ${estm ? `<span class="nota">estimativa de ${dm(estm.data)} · cenário ${CENARIOS[cenarioV2(estm.cenario, p)]}</span>` : ''}
-      <div class="acoes">${ed ? `<button class="btn btn-mini" id="btnCalc">${estm ? 'Abrir estimativa na calculadora' : 'Fazer estimativa'}</button>${estm && !temNumerario ? '<button class="btn btn-mini" id="btnGerarNum">Gerar numerário previsto</button>' : ''}<button class="btn btn-mini" id="btnNac">Lançar / validar DUIMP</button>` : ''}</div></div>
+      <div class="acoes">${ed ? `<button class="btn btn-mini" id="btnCalc">${estm ? 'Abrir estimativa na calculadora' : 'Fazer estimativa'}</button>${estm && !temNumerario ? '<button class="btn btn-mini" id="btnGerarNum">Gerar numerário previsto</button>' : ''}<button class="btn btn-mini" id="btnNac">Lançar / validar DUIMP</button><button class="btn btn-mini" id="btnLerDuimp" title="Anexe o extrato da DUIMP/DI e o relatório de despesas do despachante: lê os valores e rateia entre os processos do embarque">Ler documentos da DUIMP (PDF)</button>` : ''}</div></div>
     <div class="campos" style="margin-bottom:10px">
       ${campo('DUIMP / AWB', p.di || '—')}${campo('Data DUIMP', dm(p.data_di))}${campo('Protocolo', p.protocolo_di || '—')}
       ${campo('Câmbio DUIMP', TX(p.cambio_di))}${campo('Frete internacional US$', p.frete_usd != null ? F2.format(p.frete_usd) : '—')}
@@ -971,6 +971,7 @@ function renderFicha(el, p) {
   $('#btnParc').onclick = () => formParcela(p, null, 'Câmbio');
   $('#btnNum').onclick = () => formParcela(p, null, 'Numerário');
   $('#btnNac').onclick = () => formNacionalizacao(p);
+  if ($('#btnLerDuimp')) $('#btnLerDuimp').onclick = () => lerDocsDuimp(p);
   $('#btnCalc').onclick = () => abrirCalculadora(p);
   ligarFluxo(el);
   if ($('#btnTudoFluxo')) $('#btnTudoFluxo').onclick = async () => {
@@ -2114,6 +2115,127 @@ function formNacionalizacao(p) {
     m.querySelector('#nacTot').textContent = 'Total nacionalização: ' + R(tot);
   };
   fm.addEventListener('input', atual); atual();
+}
+
+// ======================= Ler documentos da DUIMP (extrato + relatório de despesas) e ratear entre os processos =======================
+const DUIMP_CAMPOS = [['ii', 'II'], ['ipi', 'IPI'], ['pis', 'PIS'], ['cofins', 'COFINS'], ['icms', 'ICMS'], ['siscomex', 'Taxa Siscomex'], ['afrmm', 'AFRMM'],
+  ['sdas', 'SDAS'], ['armazenagem', 'Armazenagem'], ['frete_brl', 'Frete internacional + liberação (R$)'], ['frete_nacional', 'Frete nacional'],
+  ['despachante', 'Despachante (emissão + adm.)'], ['outras', 'Outras (TED, cobrança, motoboy…)']];
+async function lerDocsDuimp(p) {
+  const grupo = doEmbarque(p);
+  const m = abrirModal(`<h2>Ler documentos da DUIMP${grupo.length > 1 ? ` · embarque ${esc(p.embarque)} (${grupo.length} processos)` : ''}</h2>
+    <div class="nota" style="margin-bottom:8px">Anexe o <b>extrato da DUIMP/DI</b> e o <b>relatório de despesas do despachante</b> (PDF, pode escolher os dois juntos). A leitura é feita aqui no navegador e nada é gravado antes de você conferir.</div>
+    <input type="file" id="dArq" accept="application/pdf,.pdf" multiple>
+    <div class="nota" id="dMsg" style="margin-top:8px"></div>
+    <div id="dRes"></div>
+    <div class="rodape"><button class="btn" data-fechar>Fechar</button><button class="btn-pri" id="dGravar" hidden>Gravar</button></div>`);
+  m.querySelector('.modal').style.maxWidth = '1180px';
+  const msg = t => { m.querySelector('#dMsg').innerHTML = t; };
+  m.querySelector('#dArq').onchange = async e => {
+    const arqs = [...e.target.files]; if (!arqs.length) return;
+    m.querySelector('#dRes').innerHTML = ''; m.querySelector('#dGravar').hidden = true;
+    try {
+      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130'); }
+      const L = window.DuimpLeitor; let di = null, rd = null;
+      for (const a of arqs) {
+        msg(`lendo ${esc(a.name)}…`);
+        const doc = await L.lerPdf(a, t => msg(esc(t)));
+        const txt = doc.paginas.flatMap(x => x.linhas).join('\n'), tipo = L.tipoDoc(txt);
+        if (tipo === 'duimp') di = { ...L.lerExtrato(txt), arquivo: a.name, ocr: doc.paginas.some(x => x.ocr) };
+        else if (tipo === 'despesas') rd = { ...L.lerDespesas(doc.paginas), arquivo: a.name };
+        else msg(`não reconheci ${esc(a.name)} (nem extrato da DUIMP/DI, nem relatório de despesas)`);
+      }
+      if (!di || !di.adicoes.length) return msg(di ? 'Li o extrato, mas não achei as adições. Confira se é o extrato completo da DUIMP/DI.' : 'Falta o extrato da DUIMP/DI (é dele que saem as adições).');
+      const procs = grupo.map(g => ({ id: g.id, fornecedor: g.fornecedor, fob_usd: g.fob_usd, itens: (g.estimativa && g.estimativa.itens) || [] }));
+      const casa = L.casarAdicoes(di.adicoes, procs);
+      const st = { di, rd, grupo, ad: di.adicoes.map((a, i) => ({ ...a, proc: casa[i].proc ?? grupo[0].id, icms: casa[i].icms, certeza: casa[i].certeza })),
+        tot: {
+          ii: rd && rd.ii, ipi: rd && rd.ipi, pis: rd && rd.pis, cofins: rd && rd.cofins,
+          icms: (rd && rd.icms) ?? di.icms, siscomex: (rd && rd.siscomex) ?? di.siscomex ?? 0, afrmm: (rd && rd.afrmm) ?? di.afrmm ?? 0,
+          sdas: (rd && rd.sdas) || 0, armazenagem: (rd && rd.armazenagem) || 0, frete_brl: (rd && rd.frete_lib) || 0, frete_nacional: (rd && rd.frete_nacional) || 0,
+          despachante: rd ? (rd.emissao || 0) + (rd.adm || 0) : 0, outras: rd ? ['darf', 'madeira', 'anvisa', 'motoboy', 'ted', 'cobranca'].reduce((s, k) => s + (rd[k] || 0), 0) : 0,
+          frete_usd: di.frete_usd || 0 } };
+      for (const k of ['ii', 'ipi', 'pis', 'cofins']) if (st.tot[k] == null) st.tot[k] = st.ad.reduce((s, a) => s + (a[k] || 0), 0);
+      msg(`Lido: extrato ${esc(di.numero || '')}${di.ocr ? ' (pela imagem, OCR: confira os números)' : ''}${rd ? ` · relatório de despesas ${esc(rd.rd || '')}` : ' · <span class="verm">sem relatório de despesas: as despesas ficam zeradas (preencha abaixo)</span>'}`);
+      desenharDuimp(m, st);
+    } catch (err) { msg('<span class="verm">Não consegui ler: ' + esc(err.message) + '</span>'); }
+  };
+}
+function desenharDuimp(m, st) {
+  const L = window.DuimpLeitor, { di, rd, grupo, ad, tot } = st;
+  const nomeP = id => { const g = grupo.find(x => x.id === Number(id)); return g ? `${g.pedido || ''} · ${g.fornecedor}` : '—'; };
+  const v2 = v => v == null ? '' : nf(2).format(v);
+  const ok = (a, b, arred) => a == null || b == null ? '' : Math.abs(a - b) < 0.015 ? '<span class="verde">ok</span>'
+    : arred && Math.abs(a - b) <= 0.1 ? `<span class="nota">${F2.format(a - b)} de arredondamento (rateado pelo valor pago)</span>` : `<span class="verm">difere ${F2.format(a - b)}</span>`;
+  const soma = k => ad.reduce((s, a) => s + (a[k] || 0), 0);
+  const r = L.ratear(ad.map(a => ({ ...a, proc: Number(a.proc), icms: a.icms || 0 })), tot);
+  const ids = grupo.map(g => g.id).filter(id => r.porProc[id]);
+  const semAd = grupo.filter(g => !r.porProc[g.id]);
+  const nacDe = v => v.ii + v.ipi + v.pis + v.cofins + v.icms + v.siscomex + v.afrmm + v.sdas + v.armazenagem + v.despachante + v.outras + v.frete_brl + v.frete_nacional;
+  const totNac = ids.reduce((s, id) => s + nacDe(r.porProc[id]), 0);
+  const totRd = rd && rd.total != null ? rd.total + (rd.cobranca || 0) : null;
+  const confs = [
+    ['II (adições × pago)', soma('ii'), rd && rd.ii, 1], ['IPI (adições × pago)', soma('ipi'), rd && rd.ipi, 1], ['PIS (adições × pago)', soma('pis'), rd && rd.pis, 1], ['COFINS (adições × pago)', soma('cofins'), rd && rd.cofins, 1],
+    ['Valor aduaneiro (soma das adições × extrato)', soma('va'), di.va_brl], ['Peso líquido (adições × extrato)', soma('peso'), di.peso],
+    ['ICMS calculado × pago', r.icmsCalculado, tot.icms], ['Siscomex extrato × relatório', di.siscomex, rd && rd.siscomex],
+    ['Total rateado × relatório (com cobrança)', totNac, totRd],
+  ];
+  const outroNum = rd && rd.numero_duimp && di.numero && rd.numero_duimp.replace(/\D/g, '') !== di.numero.replace(/\D/g, '');
+  m.querySelector('#dRes').innerHTML = `
+    <div class="campos" style="margin:10px 0">${campo('DUIMP / DI', di.numero || '—')}${campo('Registro', di.data || '—')}${campo('Taxa (dólar DUIMP)', di.taxa ? TX(di.taxa) : '—')}
+      ${campo('Frete internacional', di.frete_usd ? U(di.frete_usd) : '—')}${campo('VMLE', di.vmle_usd ? U(di.vmle_usd) : '—')}${campo('Valor aduaneiro', di.va_brl ? R(di.va_brl) : '—')}
+      ${rd ? campo('Relatório de despesas', `${rd.rd || ''} · total ${R(rd.total)}${rd.vencimento ? ' · vence ' + rd.vencimento : ''}`) : ''}</div>
+    ${outroNum ? `<div class="nota verm" style="margin-bottom:6px">O relatório de despesas cita a DUIMP ${esc(rd.numero_duimp)} e o extrato é a ${esc(di.numero)}: confira se são do mesmo processo.</div>` : ''}
+    <h2 style="font-size:14px;margin:12px 0 6px">Adições → processo</h2>
+    <div class="tabela-wrap"><table><thead><tr><th>Adição</th><th>Itens</th><th class="n">Peso kg</th><th class="n">VMLD R$</th><th class="n">II</th><th class="n">IPI</th><th class="n">PIS</th><th class="n">COFINS</th><th class="n">ICMS %</th><th>Processo</th></tr></thead><tbody>
+      ${ad.map((a, i) => `<tr><td>${esc(a.n)}<div class="nota">${esc(a.ncm || '')}</div></td>
+        <td style="max-width:260px"><div class="nota">${esc(a.exportador)}</div>${a.itens.map(x => `${esc(x.codigo)} <span class="nota">× ${F0.format(x.qtd || 0)}</span>`).join(', ') || '—'}<div class="nota">VCMV ${U(a.vcmv)}</div></td>
+        ${['peso', 'va', 'ii', 'ipi', 'pis', 'cofins'].map(k => `<td class="n"><input class="ci n" style="width:92px" data-da="${i}" data-dk="${k}" value="${v2(a[k])}"></td>`).join('')}
+        <td class="n"><input class="ci n" style="width:62px" data-da="${i}" data-dk="icms_pct" value="${a.icms != null ? nf(2).format(a.icms * 100) : ''}"></td>
+        <td><select class="ci" style="min-width:170px" data-da="${i}" data-dk="proc">${grupo.map(g => `<option value="${g.id}" ${Number(a.proc) === g.id ? 'selected' : ''}>${esc(nomeP(g.id))}</option>`).join('')}</select>${a.certeza < 5 ? '<div class="nota verm">confira</div>' : ''}</td></tr>`).join('')}
+      <tr style="font-weight:650"><td colspan="2">Soma das adições</td>${['peso', 'va', 'ii', 'ipi', 'pis', 'cofins'].map(k => `<td class="n">${F2.format(soma(k))}</td>`).join('')}<td colspan="2"></td></tr></tbody></table></div>
+    <h2 style="font-size:14px;margin:14px 0 6px">Valores pagos (relatório de despesas e extrato)</h2>
+    <div class="calc-grade">${DUIMP_CAMPOS.map(([k, n]) => `<label><span>${n}</span><input data-dt="${k}" inputmode="decimal" value="${v2(tot[k])}"></label>`).join('')}
+      <label><span>Frete internacional US$</span><input data-dt="frete_usd" inputmode="decimal" value="${v2(tot.frete_usd)}"></label></div>
+    <h2 style="font-size:14px;margin:14px 0 6px">Rateio por processo</h2>
+    <div class="tabela-wrap"><table><thead><tr><th></th>${ids.map(id => `<th class="n">${esc(nomeP(id))}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
+      ${[...DUIMP_CAMPOS, ['frete_usd', 'Frete internacional US$']].map(([k, n]) => `<tr><td>${n}</td>${ids.map(id => `<td class="n">${F2.format(r.porProc[id][k] || 0)}</td>`).join('')}<td class="n">${F2.format(ids.reduce((s, id) => s + (r.porProc[id][k] || 0), 0))}</td></tr>`).join('')}
+      <tr style="font-weight:650"><td>Total nacionalização (R$)</td>${ids.map(id => `<td class="n">${F2.format(nacDe(r.porProc[id]))}</td>`).join('')}<td class="n">${F2.format(totNac)}</td></tr>
+      <tr><td class="nota">Base do ICMS (para o rateio das despesas)</td>${ids.map(id => `<td class="n nota">${F2.format(r.porProc[id].base_icms)}</td>`).join('')}<td class="n nota">${F2.format(ids.reduce((s, id) => s + r.porProc[id].base_icms, 0))}</td></tr>
+    </tbody></table></div>
+    <div class="nota" style="margin-top:6px">Tributos federais: valor de cada adição · Siscomex e AFRMM: pelo valor aduaneiro · ICMS: base de cada adição pela alíquota, ajustado ao total pago · fretes: por peso líquido · SDAS, armazenagem, despachante e outras: pela base do ICMS.</div>
+    <h2 style="font-size:14px;margin:14px 0 6px">Conferência</h2>
+    <div class="tabela-wrap"><table><tbody>${confs.filter(c => c[1] != null && c[2] != null).map(([n, a, b, arred]) => `<tr><td>${n}</td><td class="n">${F2.format(a)}</td><td class="n">${F2.format(b)}</td><td>${ok(a, b, arred)}</td></tr>`).join('')}</tbody></table></div>
+    ${semAd.length ? `<div class="nota verm" style="margin-top:6px">Sem adição na DUIMP (não será gravado): ${semAd.map(g => esc(nomeP(g.id))).join(', ')}</div>` : ''}
+    ${ad.some(a => !a.icms) ? '<div class="nota verm" style="margin-top:6px">Há adição sem alíquota de ICMS: informe para ratear o ICMS certo.</div>' : ''}
+    <label class="chk-fluxo" style="margin-top:12px"><input type="checkbox" id="dConc"> marcar os processos como conferidos e conciliados</label>`;
+  const g = m.querySelector('#dGravar');
+  g.hidden = false; g.textContent = `Gravar nos ${ids.length} processo(s)`;
+  const redes = () => desenharDuimp(m, st);
+  m.querySelectorAll('[data-da]').forEach(inp => inp.onchange = () => {
+    const a = ad[Number(inp.dataset.da)], k = inp.dataset.dk;
+    if (k === 'proc') a.proc = Number(inp.value); else if (k === 'icms_pct') a.icms = numCalc(inp.value) / 100; else a[k] = numCalc(inp.value);
+    redes();
+  });
+  m.querySelectorAll('[data-dt]').forEach(inp => inp.onchange = () => { tot[inp.dataset.dt] = numCalc(inp.value); redes(); });
+  g.onclick = async () => {
+    const jaTem = ids.map(id => grupo.find(x => x.id === id)).filter(x => NAC.some(([k]) => x[k] != null && Number(x[k]) !== 0));
+    if (jaTem.length && !await confirmar('Substituir nacionalização', `${jaTem.map(x => esc(nomeP(x.id))).join(', ')} já tem valores de nacionalização. Substituir pelos da DUIMP?`, 'Substituir')) return;
+    const iso = di.data ? di.data.split('/').reverse().join('-') : null, conc = m.querySelector('#dConc').checked;
+    g.disabled = true; g.textContent = 'Gravando…';
+    try {
+      for (const id of ids) {
+        const v = r.porProc[id], obj = grupo.find(x => x.id === id);
+        const reg = { di: di.numero ? di.numero.replace(/\//g, '') : obj.di, data_di: iso || obj.data_di, cambio_di: di.taxa || obj.cambio_di,
+          frete_usd: v.frete_usd, frete_brl: v.frete_brl, ii: v.ii, ipi: v.ipi, pis: v.pis, cofins: v.cofins, icms: v.icms,
+          sdas_afrmm_siscomex: Math.round((v.sdas + v.afrmm + v.siscomex) * 100) / 100, armazenagem: v.armazenagem, despachante_valor: v.despachante,
+          outras_despesas: v.outras, frete_nacional: v.frete_nacional, nac_conciliada: conc };
+        await gravar('imp_processos', reg, id, obj, true);
+      }
+      fecharModal(m); await depoisDeGravar();
+      alertaInfo(`Nacionalização gravada em ${ids.length} processo(s) a partir da DUIMP ${esc(di.numero || '')}.`);
+    } catch (e) { g.disabled = false; g.textContent = `Gravar nos ${ids.length} processo(s)`; }
+  };
 }
 
 function formParcela(p, c, tipo, preset) {
