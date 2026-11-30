@@ -2253,6 +2253,7 @@ function desenharDuimp(m, st) {
 // 20.02.01 numerários → pela nacionalização de cada processo (sem o frete nacional) · 20.02.05 frete nacional → pelo frete nacional
 // 20.02.12 câmbio → não é rateado aqui (fica nas parcelas de câmbio). As parcelas gravadas ficam fora do fluxo: o título já está no contas a pagar do ERP.
 const OBS_ERP = 'ERP título';
+const OBS_SALDO = 'Saldo previsto (falta lançar no ERP)';
 const CONTA_ERP = { '20.02.01': 'numerários', '20.02.05': 'frete nacional', '20.02.12': 'câmbio' };
 function repartirCent(total, pesos) {
   const t = Math.round((total || 0) * 100), s = pesos.reduce((a, b) => a + b, 0);
@@ -2290,7 +2291,13 @@ async function conciliarErp(p) {
     return { ...x, tipo, partes };
   });
   const tot = grupo.map((_, i) => linhas.reduce((s, l) => s + l.partes[i], 0));
-  const substituir = g => pagamentosDe(g).filter(c => !ehCambio(c) && ((!c.pago && String(c.observacao || '').startsWith(OBS_NUM_EST)) || String(c.observacao || '').startsWith(OBS_ERP)));
+  const substituir = g => pagamentosDe(g).filter(c => !ehCambio(c) && ((!c.pago && (String(c.observacao || '').startsWith(OBS_NUM_EST) || String(c.observacao || '').startsWith(OBS_SALDO))) || String(c.observacao || '').startsWith(OBS_ERP)));
+  // o que ainda vai chegar (ex.: frete sem título no ERP): continua no fluxo como saldo previsto
+  const temFreteErp = linhas.some(l => l.tipo === 'frete');
+  const fretesEst = g => { const r0 = g.estimativa && g.estimativa.resultado; return r0 ? nz(r0.frete_brl) + nz(r0.frete_nacional) : 0; };
+  const falta = grupo.map((g, i) => { const v = Math.round((nac(g) ? nac(g) - tot[i] : (temFreteErp ? 0 : fretesEst(g))) * 100) / 100; return v >= 1 ? v : 0; });   // centavos de arredondamento não viram saldo
+  const datas = linhas.map(l => l.vencimento).filter(Boolean).sort();
+  const dataFalta = datas.length ? datas[datas.length - 1] : hojeISO();
   const nomeG = g => `${g.pedido || ''} · ${g.fornecedor}`;
   msg(`${linhas.length} parcela(s) do título ${esc([...new Set(linhas.map(l => l.titulo))].join(', '))} no ERP. Numerários repartidos pela nacionalização de cada processo (sem o frete nacional); frete nacional pelo frete nacional de cada um.`);
   m.querySelector('#ceRes').innerHTML = `
@@ -2300,10 +2307,11 @@ async function conciliarErp(p) {
         ${l.tipo === 'cambio' ? `<td colspan="${grupo.length}" class="nota">câmbio: concilie na parcela de câmbio do processo</td>` : l.partes.map(v => `<td class="n">${F2.format(v)}</td>`).join('')}</tr>`).join('')}
       <tr style="font-weight:650"><td colspan="6">Total por processo</td>${tot.map(v => `<td class="n">${F2.format(v)}</td>`).join('')}</tr>
       <tr><td colspan="6" class="nota">Nacionalização lançada no processo</td>${grupo.map(g => `<td class="n nota">${nac(g) ? F2.format(nac(g)) : '—'}</td>`).join('')}</tr>
+      <tr><td colspan="6"><b>Ainda falta chegar / lançar no ERP</b> <span class="nota">(continua no fluxo de caixa)</span> · previsto para <input type="date" id="ceData" value="${dataFalta}" style="font:inherit;font-size:12.5px"></td>${grupo.map((g, i) => `<td class="n"><input class="ci n" style="width:100px" data-falta="${i}" value="${falta[i] ? nf(2).format(falta[i]) : ''}" placeholder="0,00"></td>`).join('')}</tr>
       <tr><td colspan="6" class="nota">Diferença</td>${grupo.map((g, i) => { const d = tot[i] - nac(g); return `<td class="n ${Math.abs(d) < 0.05 ? 'verde' : 'verm'}">${nac(g) ? (Math.abs(d) < 0.005 ? 'ok' : F2.format(d)) : '—'}</td>`; }).join('')}</tr>
     </tbody></table></div>
     ${semNac.length ? `<div class="nota verm" style="margin-top:6px">Sem nacionalização lançada (rateio pela estimativa ou FOB): ${semNac.map(g => esc(nomeG(g))).join(', ')}. O ideal é ler os documentos da DUIMP antes.</div>` : ''}
-    <div class="nota" style="margin-top:8px">Ao gravar, cada processo recebe uma parcela de numerário por título (paga ou em aberto, com a data do ERP), no lugar do numerário previsto pela estimativa${grupo.some(g => substituir(g).length) ? ` (${grupo.reduce((s, g) => s + substituir(g).length, 0)} lançamento(s) substituído(s))` : ''}. Elas ficam <b>fora do fluxo de caixa</b>, porque os títulos já estão no contas a pagar do ERP.</div>`;
+    <div class="nota" style="margin-top:8px">Ao gravar, cada processo recebe uma parcela de numerário por título (paga ou em aberto, com a data do ERP), no lugar do numerário previsto pela estimativa${grupo.some(g => substituir(g).length) ? ` (${grupo.reduce((s, g) => s + substituir(g).length, 0)} lançamento(s) substituído(s))` : ''}. Elas ficam <b>fora do fluxo de caixa</b>, porque os títulos já estão no contas a pagar do ERP. O que ainda falta chegar (linha acima) fica no fluxo até o título ser lançado no ERP.</div>`;
   const b = m.querySelector('#ceGravar'); b.hidden = false; b.textContent = `Gravar nos ${grupo.length} processo(s)`;
   b.onclick = async () => {
     b.disabled = true; b.textContent = 'Gravando…';
@@ -2322,6 +2330,10 @@ async function conciliarErp(p) {
             pago: !!l.pago, conciliado: !!l.pago, no_fluxo: false,
             observacao: `${OBS_ERP} ${l.titulo}/${l.parcela} · ${l.nome || ''} · ${l.conta} ${CONTA_ERP[l.conta] || ''} · ${pct}% de ${R(l.valor)}` });
         }
+        const fv = numCalc(m.querySelector(`[data-falta="${i}"]`).value), fd = m.querySelector('#ceData').value || null;
+        if (fv > 0) await inserirSemRecarregar('imp_cambios', { processo_id: g.id, empresa: g.empresa, tipo: 'Numerário', ordem: ++ordem, valor_previsto_brl: Math.round(fv * 100) / 100,
+          data_prevista: fd, pago: false, conciliado: false, no_fluxo: temFluxo(g.empresa) && !!fd,
+          observacao: `${OBS_SALDO}: ainda vai chegar (ex.: frete). Ao lançar o título no ERP, concilie de novo.` });
       }
       fecharModal(m); await depoisDeGravar();
       alertaInfo(`Pagamentos do ERP conciliados em ${grupo.length} processo(s).`);
