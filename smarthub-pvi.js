@@ -71,15 +71,16 @@
     const avisos = [];
     const fob = n(d.fob_usd);
     const pct = tem(d.sinal_pct) ? n(d.sinal_pct) / 100 : 1;
-    const sinalUSD = r2(fob * pct), saldoUSD = r2(fob - sinalUSD);
+    const sinalUSD = tem(d.sinal_usd) ? r2(n(d.sinal_usd)) : r2(fob * pct), saldoUSD = r2(fob - sinalUSD);
+    const pctEf = fob ? sinalUSD / fob : 1;
     const txD = n(d.tx_duimp);
     const txS = n(d.tx_sinal) || txD, txSa = n(d.tx_saldo) || txD, txF = n(d.tx_frete) || txD;
     if (!n(d.tx_sinal) && sinalUSD) avisos.push('Sem câmbio do sinal: usei o câmbio da DUIMP.');
     if (!n(d.tx_saldo) && saldoUSD) avisos.push('Sem câmbio do saldo: usei o câmbio da DUIMP.');
     if (!txD) avisos.push('Informe o câmbio da DUIMP: é a base dos impostos.');
-    const mercBRL = r2(sinalUSD * txS + saldoUSD * txSa);
+    const mercBRL = tem(d.merc_brl) ? r2(n(d.merc_brl)) : r2(sinalUSD * txS + saldoUSD * txSa);   // R$ do documento, quando informado
     const freteUSD = n(d.frete_usd), seguroUSD = n(d.seguro_usd);
-    const freteBRL = r2(freteUSD * txF), seguroBRL = r2(seguroUSD * txF);
+    const freteBRL = tem(d.frete_brl) ? r2(n(d.frete_brl)) : r2(freteUSD * txF), seguroBRL = r2(seguroUSD * txF);
     const freteLinhas = [{ nome: 'Frete internacional', valor: freteBRL, auto: true }];
     if (seguroBRL) freteLinhas.push({ nome: 'Seguro internacional', valor: seguroBRL, auto: true });
     for (const x of d.frete_extra || []) if (n(x.valor)) freteLinhas.push({ nome: x.nome || 'Outros', valor: r2(n(x.valor)) });
@@ -92,7 +93,8 @@
     const siscomex = soma(portuario.filter(x => x.k === 'siscomex')), afrmm = soma(portuario.filter(x => x.k === 'afrmm'));
 
     // impostos por NCM (valor aduaneiro = FOB + frete + seguro, pelo câmbio da DUIMP)
-    const cif = r2((fob + freteUSD + seguroUSD) * txD);
+    const cifReal = tem(d.cif_real);   // valor aduaneiro da DUIMP, quando diferente do calculado
+    const cif = cifReal ? r2(n(d.cif_real)) : r2((fob + freteUSD + seguroUSD) * txD);
     const ncms0 = (d.ncms || []).filter(x => (x.ncm && String(x.ncm).trim()) || n(x.fob_usd) || n(x.pct));
     const porFob = ncms0.length > 0 && ncms0.every(x => n(x.fob_usd) > 0);
     const somaFob = ncms0.reduce((s, x) => s + n(x.fob_usd), 0);
@@ -126,7 +128,7 @@
     const regime = REGIMES[d.regime] ? d.regime : 'real';
     const creditos = regime === 'real' ? tot.ipi + tot.pis + tot.cofins + tot.icms : regime === 'presumido' ? tot.ipi + tot.icms : 0;
     return {
-      fob, sinalUSD, saldoUSD, pct, txS, txSa, txF, txD, mercBRL, freteUSD, seguroUSD, freteBRL, freteLinhas, cif, ncms, tot, porFob,
+      fob, sinalUSD, saldoUSD, pct: pctEf, cifReal, txS, txSa, txF, txD, mercBRL, freteUSD, seguroUSD, freteBRL, freteLinhas, cif, ncms, tot, porFob,
       portuario, servicos, freteNac, areas, total, regime, creditos: r2(creditos),
       fator: fob ? total / fob : null, fatorCred: fob && regime !== 'simples' ? (total - creditos) / fob : null, avisos,
     };
@@ -135,6 +137,7 @@
   // ---------- formatação ----------
   function fmt(v, dec) { return new Intl.NumberFormat('pt-BR', { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(v || 0); }
   const R = v => 'R$ ' + fmt(v, 2), U = v => 'US$ ' + fmt(v, 2), TX = v => v ? fmt(v, 4) : '—', PC = (v, dec = 1) => fmt(v * 100, dec) + '%';
+  const pcLimpo = v => fmt(v * 100, 2).replace(/,00$/, '').replace(/(,\d)0$/, '$1') + '%';
   const pcNcm = v => { const s = fmt(v * 100, 4).replace(/0+$/, '').replace(/,$/, ''); return (s.includes(',') ? s : s) + '%'; };
   const dmy = iso => { if (!iso) return '—'; const [a, m, d] = String(iso).slice(0, 10).split('-'); return d ? `${d}/${m}/${a}` : iso; };
   const dm = iso => { if (!iso) return '—'; const [, m, d] = String(iso).slice(0, 10).split('-'); return d ? `${d}/${m}` : iso; };
@@ -174,8 +177,10 @@
     const caixa = (x, y, w, h, rot, val) => {
       draw(C.borda); doc.setLineWidth(0.8); fill('#ffffff'); doc.roundedRect(x, y, w, h, 5, 5, 'FD');
       fonte(8.5); cor(C.cinza); txt(rot, x + 9, y + 13);
-      let tam = 9.5; fonte(tam, 'bold'); while (tam > 7 && doc.getTextWidth(String(val || '—')) > w - 18) fonte(tam -= 0.25, 'bold');
-      cor(C.texto); txt(doc.splitTextToSize(String(val || '—'), w - 18)[0], x + 9, y + 28);
+      let tam = 9.5; fonte(tam, 'bold'); while (tam > 8.25 && doc.getTextWidth(String(val || '—')) > w - 18) fonte(tam -= 0.25, 'bold');
+      cor(C.texto);
+      if (doc.getTextWidth(String(val || '—')) <= w - 18) txt(String(val || '—'), x + 9, y + 28);
+      else { fonte(7.5, 'bold'); const ls = doc.splitTextToSize(String(val), w - 18); txt(ls[0], x + 9, y + 24); txt(ls.length > 2 ? ls[1].replace(/.{2}$/, '…') : (ls[1] || ''), x + 9, y + 32.5); }
     };
     const circulo = (x, y, num, c) => { fill(c); doc.circle(x, y, 8.5, 'F'); fonte(9, 'bold'); cor('#ffffff'); txt(String(num), x, y + 3.2, { align: 'center' }); };
     // card de área: título, subtítulo, total e linhas (rótulo | valor). Devolve a altura usada.
@@ -275,7 +280,7 @@
     card(cB, y, bw, A('frete'), 'Transporte da origem até o porto de destino.', r.areas.frete, l2, { destaque: true });
     y += h1 + 10;
     const xs = [cA + bw - 118, cA + bw - 10];
-    const l3 = [['', ['Sinal', 'Saldo'], [true, true], xs], ['Percentual', [fmt(r.pct * 100, 0) + '%', fmt((1 - r.pct) * 100, 0) + '%'], null, xs],
+    const l3 = [['', ['Sinal', 'Saldo'], [true, true], xs], ['Percentual', [pcLimpo(r.pct), pcLimpo(1 - r.pct)], null, xs],
       ['Valor (US$)', [fmt(r.sinalUSD, 2), fmt(r.saldoUSD, 2)], null, xs], ['Câmbio', [TX(r.sinalUSD ? r.txS : 0), r.saldoUSD ? TX(r.txSa) : '—'], null, xs],
       ['Valor (R$)', [fmt(r.sinalUSD * r.txS, 2), r.saldoUSD ? fmt(r.saldoUSD * r.txSa, 2) : '—'], null, xs]];
     const sit = ok => ok ? 'ok' : 'est';
@@ -297,7 +302,7 @@
     // 5 · impostos
     const RX = M + CW - 10, colsX = [M + 13, RX - 407, RX - 339, RX - 281, RX - 225, RX - 175, RX - 120, RX - 62, RX];
     const cabs = ['NCM', '% carga', 'Base (R$)', 'II', 'IPI', 'PIS', 'COFINS', 'ICMS', 'Total'];
-    const hImp = 52 + 22 + (r.ncms.length + 1) * 19 + 26 + (r.ncms.some(x => Object.keys(x.ajustado).length) ? 10 : 0);
+    const hImp = 52 + 22 + (r.ncms.length + 1) * 19 + 26 + (tipo === 'rfi' && r.ncms.some(x => Object.keys(x.ajustado).length) ? 10 : 0);
     const a5 = A('impostos');
     draw(C.borda); doc.setLineWidth(0.8); fill('#ffffff'); doc.roundedRect(M, y, CW, hImp, 5, 5, 'FD');
     fill(a5.cor); doc.rect(M, y + 2, 3.5, hImp - 4, 'F'); circulo(M + 22, y + 21, 5, a5.cor);
@@ -309,15 +314,17 @@
     fonte(7.8, 'bold'); cor(C.texto); cabs.forEach((c, i) => txt(c, colsX[i], ty, { align: i ? 'right' : 'left' }));
     draw(C.texto); doc.setLineWidth(0.7); doc.line(M + 13, ty + 5, M + CW - 10, ty + 5); ty += 19;
     const linhaImp = (vals, forte, aj) => {
-      vals.forEach((v, i) => { fonte(7.8, forte || (aj && aj[i]) || (tipo === 'rfi' && i > 2) ? 'bold' : 'normal'); cor(tipo === 'rfi' && i > 2 ? T.cor : C.texto); txt(v, colsX[i], ty, { align: i ? 'right' : 'left' }); });
+      vals.forEach((v, i) => { fonte(7.8, forte || (tipo === 'rfi' && i > 2) ? 'bold' : 'normal'); cor(tipo === 'rfi' && i > 2 ? T.cor : C.texto); txt(v, colsX[i], ty, { align: i ? 'right' : 'left' }); });
       draw(C.linha); doc.setLineWidth(0.5); doc.line(M + 13, ty + 6, M + CW - 10, ty + 6); ty += 19;
     };
-    for (const x of r.ncms) linhaImp([x.ncm, pcNcm(x.parte), fmt(x.base, 2), ...IMPOSTOS.map(([k]) => fmt(x.v[k], 2)), fmt(x.v.total, 2)], false,
+    const cabeNcm = t => { fonte(7.8); if (doc.getTextWidth(t) <= colsX[1] - 48 - colsX[0]) return t; while (t.length > 3 && doc.getTextWidth(t + '…') > colsX[1] - 48 - colsX[0]) t = t.slice(0, -1); return t + '…'; };
+    for (const x of r.ncms) linhaImp([cabeNcm(x.ncm), pcNcm(x.parte), fmt(x.base, 2), ...IMPOSTOS.map(([k]) => fmt(x.v[k], 2)), fmt(x.v.total, 2)], false,
       [false, false, false, ...IMPOSTOS.map(([k]) => !!x.ajustado[k]), false]);
     linhaImp(['Total', pcNcm(r.tot.parte), fmt(r.tot.base, 2), ...IMPOSTOS.map(([k]) => fmt(r.tot[k], 2)), fmt(r.tot.total, 2)], true);
     fonte(7.5); cor(C.cinza);
-    txt(`Base de cálculo: CIF de ${R(r.cif)} (câmbio DUIMP ${TX(r.txD)} sobre mercadoria, frete${r.seguroUSD ? ' e seguro' : ''}). ICMS por dentro, com Siscomex e AFRMM na base.`, M + 13, ty - 2);
-    if (r.ncms.some(x => Object.keys(x.ajustado).length)) txt(tipo === 'rfi' ? 'Valores finais conforme a DUIMP registrada.' : 'Em negrito: valores informados manualmente.', M + 13, ty + 8);
+    txt(r.cifReal ? `Base de cálculo: valor aduaneiro de ${R(r.cif)}, conforme a DUIMP (câmbio ${TX(r.txD)}).`
+      : `Base de cálculo: CIF de ${R(r.cif)} (câmbio DUIMP ${TX(r.txD)} sobre mercadoria, frete${r.seguroUSD ? ' e seguro' : ''}). ICMS por dentro, com Siscomex e AFRMM na base.`, M + 13, ty - 2);
+    if (tipo === 'rfi' && r.ncms.some(x => Object.keys(x.ajustado).length)) txt('Valores finais conforme a DUIMP registrada.', M + 13, ty + 8);
     y += hImp + 11;
 
     // 6, 7 e 8 (só linhas com valor)

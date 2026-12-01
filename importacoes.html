@@ -190,6 +190,7 @@ details.aliq summary { cursor: pointer; font-weight: 620; font-size: 14.5px; }
 .rel-areas i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 .rel-avisos { margin-top: 8px; color: var(--critical); font-size: 12px; background: var(--crit-soft); border-radius: 8px; padding: 6px 8px; }
 .rel-form .form input, .rel-form .form select { width: 100%; }
+.rel-doc summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); margin-top: 12px; }
 .rel-form .form label.rel-ok { display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; }
 .rel-form .form label.rel-ok input { width: auto; }
 .rel-linhas { display: flex; flex-direction: column; gap: 6px; }
@@ -256,7 +257,7 @@ td.cen-sel, th.cen-sel { background: color-mix(in srgb, var(--acento, #8a5cd1) 9
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="smarthub-pvi.js?v=20261201"></script>
+<script src="smarthub-pvi.js?v=20261201b"></script>
 <script>
 'use strict';
 // ======================= utilitários =======================
@@ -1154,7 +1155,12 @@ function renderRelatorio(el, p) {
         <div>${inp('tx_frete', 'Câmbio do frete', { num: true })}${chk('ok_frete', 'realizado')}</div>
         <div>${inp('tx_duimp', 'Câmbio da DUIMP (base dos impostos)', { num: true })}${chk('ok_duimp', 'realizado')}</div>
         ${inp('data_duimp', 'Data da DUIMP', { tipo: 'date' })}
-      </div></div>
+      </div>
+      <details class="rel-doc" ${d.sinal_usd || d.cif_real || d.merc_brl || d.frete_brl ? 'open' : ''}><summary>Valores conforme o documento (opcional: só quando forem diferentes do cálculo)</summary>
+      <div class="form" style="margin-top:8px">
+        ${inp('sinal_usd', 'Sinal em US$ (no lugar do %)', { num: true })}${inp('merc_brl', 'Mercadoria paga (R$)', { num: true })}
+        ${inp('frete_brl', 'Frete internacional pago (R$)', { num: true })}${inp('cif_real', 'Valor aduaneiro da DUIMP (R$)', { num: true, ph: 'base dos impostos' })}
+      </div></details></div>
 
     <div class="card"><div class="topo"><h2>NCMs e alíquotas</h2><span class="nota">informe o FOB de cada NCM (o % sai sozinho) ou, se preferir, só o %</span><span class="acoes"><b id="tot_imp"></b></span></div>
       <div class="tabela-wrap"><table class="rel-ncm"><thead><tr><th>NCM</th><th class="n">FOB US$</th><th class="n">% carga</th>${SH().IMPOSTOS.map(([, n]) => `<th class="n">${n} %</th>`).join('')}<th class="n">Base R$</th><th class="n">Impostos R$</th>${ed ? '<th></th>' : ''}</tr></thead>
@@ -1165,7 +1171,7 @@ function renderRelatorio(el, p) {
         ${SH().IMPOSTOS.map(([k]) => `<td><input class="ci n" data-ncm="${i}" data-c="${k}" inputmode="decimal" value="${esc(x[k] ?? '')}" ${ed ? '' : 'disabled'}></td>`).join('')}
         <td class="n" id="nb_${i}"></td><td class="n" id="nt_${i}"></td>
         ${ed ? `<td><button class="btn btn-mini" data-rmncm="${i}" title="Tirar esta NCM">✕</button></td>` : ''}</tr>
-        ${rfi ? `<tr class="rel-real"><td colspan="3" class="nota">valor real (DUIMP), em R$</td>${SH().IMPOSTOS.map(([k]) => `<td><input class="ci n" data-real="${i}" data-c="${k}" inputmode="decimal" value="${esc((x.real || {})[k] ?? '')}" ${ed ? '' : 'disabled'} id="rr_${i}_${k}"></td>`).join('')}<td colspan="${ed ? 3 : 2}"></td></tr>` : ''}`).join('')}</tbody></table></div>
+        ${rfi || Object.keys(x.real || {}).length ? `<tr class="rel-real"><td colspan="3" class="nota">${rfi ? 'valor real (DUIMP), em R$' : 'valor fixo, em R$ (vazio = calcula)'}</td>${SH().IMPOSTOS.map(([k]) => `<td><input class="ci n" data-real="${i}" data-c="${k}" inputmode="decimal" value="${esc((x.real || {})[k] ?? '')}" ${ed ? '' : 'disabled'} id="rr_${i}_${k}"></td>`).join('')}<td colspan="${ed ? 3 : 2}"></td></tr>` : ''}`).join('')}</tbody></table></div>
       ${ed ? '<button class="btn btn-mini" id="relAddNcm" style="margin-top:6px">+ NCM</button>' : ''}
       <div class="nota" style="margin-top:6px">Valor aduaneiro (CIF) = mercadoria + frete + seguro, pelo câmbio da DUIMP. II, PIS e COFINS sobre o CIF; IPI sobre CIF + II; ICMS por dentro, com Siscomex e AFRMM na base. Centavos truncados, como na DUIMP.</div>
     </div>
@@ -1183,7 +1189,7 @@ function renderRelatorio(el, p) {
   const atualizar = () => {
     const r = SH().calcular(d), rp = pv ? SH().calcular(pv) : null, f4 = v => v != null ? SH().fmt(v, 4) : '—';
     r.ncms.forEach((x, i) => { const b = $('#nb_' + i), t = $('#nt_' + i); if (b) b.textContent = F2.format(x.base); if (t) t.textContent = F2.format(x.v.total);
-      if (rfi) for (const [k] of SH().IMPOSTOS) { const e = $(`#rr_${i}_${k}`); if (e) e.placeholder = F2.format(x.calc[k]); } });
+      for (const [k] of SH().IMPOSTOS) { const e = $(`#rr_${i}_${k}`); if (e) e.placeholder = F2.format(x.calc[k]); } });
     const tg = { frete_extra: r.freteLinhas.filter(x => !x.auto).reduce((s2, x) => s2 + x.valor, 0), portuario: r.areas.portuario, servicos: r.areas.servicos, frete_nac: r.areas.frete_nac };
     for (const [g, v] of Object.entries(tg)) { const e = $('#tot_' + g); if (e) e.textContent = R(v); }
     $('#tot_imp').textContent = R(r.tot.total);
