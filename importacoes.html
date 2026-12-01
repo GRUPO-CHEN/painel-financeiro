@@ -172,6 +172,33 @@ details.aliq summary { cursor: pointer; font-weight: 620; font-size: 14.5px; }
   .linha-tempo { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 640px) { .wrap { padding: 14px 12px 40px; } header .dir { margin-left: 0; width: 100%; } input.busca { min-width: 0; flex: 1; } }
+.rel-bloco { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.rel-bloco.rfi { border-color: color-mix(in srgb, #2e7d4f 40%, var(--line)); }
+.rel-tit { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.rel-sigla { display: inline-block; color: #fff; font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #1f5e8c; vertical-align: middle; }
+.rel-sigla.rfi { background: #2e7d4f; }
+.rel-num { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 4px; }
+.rel-num > div { display: flex; flex-direction: column; } .rel-num b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.rel-tela { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+.rel-lado { position: sticky; top: 12px; }
+.rel-totais.rfi { border-color: #2e7d4f; } .rel-totais.pvi { border-color: #1f5e8c; }
+.rel-total { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.rel-totais.pvi .rel-total { color: #1f5e8c; } .rel-totais.rfi .rel-total { color: #2e7d4f; }
+.rel-fat { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+.rel-fat > div { display: flex; flex-direction: column; } .rel-fat b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.rel-areas { width: 100%; font-size: 12.5px; } .rel-areas td { padding: 4px 2px; }
+.rel-areas i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.rel-avisos { margin-top: 8px; color: var(--critical); font-size: 12px; background: var(--crit-soft); border-radius: 8px; padding: 6px 8px; }
+.rel-form .form input, .rel-form .form select { width: 100%; }
+.rel-form .form label.rel-ok { display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; }
+.rel-form .form label.rel-ok input { width: auto; }
+.rel-linhas { display: flex; flex-direction: column; gap: 6px; }
+.rel-linha { display: grid; grid-template-columns: minmax(0, 1fr) 150px auto; gap: 6px; align-items: center; }
+.rel-linha input, .rel-ncm input.ci { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
+.rel-linha .rl-val, .rel-ncm input.n { text-align: right; font-variant-numeric: tabular-nums; }
+.rel-ncm td { padding: 4px 4px; } .rel-ncm td:first-child input { min-width: 100px; } .rel-ncm td input.n { min-width: 62px; } .rel-ncm td:nth-child(2) input, .rel-ncm td:nth-child(3) input { min-width: 96px; }
+.rel-real td { border-bottom: 1px solid var(--line); padding-top: 0; } .rel-real input.ci { border-style: dashed; border-color: #2e7d4f; }
+@media (max-width: 900px) { .rel-tela { grid-template-columns: 1fr; } .rel-lado { position: static; order: -1; } }
 .embarque-linha { margin-top: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .lista-juntar { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
 .card.embarque { border-left: 3px solid var(--acento, #8a5cd1); }
@@ -229,6 +256,7 @@ td.cen-sel, th.cen-sel { background: color-mix(in srgb, var(--acento, #8a5cd1) 9
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="smarthub-pvi.js?v=20261201"></script>
 <script>
 'use strict';
 // ======================= utilitários =======================
@@ -413,15 +441,17 @@ const SUBABAS = [
   { id: 'embarques', nome: 'Embarques', render: renderEmbarques },
   { id: 'calculadora', nome: 'Calculadora aduaneira', render: renderCalculadora },
   { id: 'produtos', nome: 'Produtos (pesos e medidas)', render: renderProdutos },
+  { id: 'clientes', nome: 'Clientes', render: renderClientes, so: () => empresasVisiveis().some(temClientes) },
 ];
+const subabasVisiveis = () => SUBABAS.filter(s => !s.so || s.so());
 
 function montarSubabas() {
   const nav = $('#subabas');
-  nav.innerHTML = SUBABAS.map(s => `<button class="subaba" role="tab" data-sub="${s.id}">${esc(s.nome)}</button>`).join('');
+  nav.innerHTML = subabasVisiveis().map(s => `<button class="subaba" role="tab" data-sub="${s.id}">${esc(s.nome)}</button>`).join('');
   nav.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { est.abertoId = null; abrir(b.dataset.sub); });
   const [sub, id] = (location.hash || '').slice(1).split('/');
   if (id) est.abertoId = Number(id);
-  abrir(SUBABAS.some(s => s.id === sub) ? sub : SUBABAS[0].id);
+  abrir(subabasVisiveis().some(s => s.id === sub) ? sub : SUBABAS[0].id);
 }
 
 function abrir(id) {
@@ -443,7 +473,7 @@ function redesenhar() {
   try { s.render($('#conteudo')); ajustarRolagem(); }
   catch (e) { console.error(e); $('#conteudo').innerHTML = `<div class="card"><div class="vazio">Erro: ${esc(e.message)}</div></div>`; }
 }
-function abrirProcesso(id) { est.abertoId = id; abrir('processos'); window.scrollTo(0, 0); }
+function abrirProcesso(id) { est.abertoId = id; est.rel = null; abrir('processos'); window.scrollTo(0, 0); }
 
 // ======================= Visão geral =======================
 function renderGeral(el) {
@@ -642,7 +672,7 @@ function renderEmbarques(el) {
     { id: 'nf', nome: 'NF', v: x => x.nf_entrada },
     { id: 'pag', nome: 'Pagamento carga', v: x => pagCarga(x).k },
     ...(comCli ? [{ id: 'com', nome: 'Comissão', v: x => x.comissao_paga ? 2 : x.comissao_valor ? 1 : 0 }] : []),
-    { id: 'rfi', nome: 'RFI' },
+    { id: 'rfi', nome: 'PVI / RFI', v: x => x.rfi ? 3 : x.pvi ? 2 : x.rfi_link ? 1 : 0 },
     { id: 'fat', nome: 'Fator', cls: 'n', v: x => fatorEmb(x) },
   ];
   const linhas = ordenar('emb', lista, cols, { col: 'id', dir: 'asc' });
@@ -684,7 +714,7 @@ function renderEmbarques(el) {
         <td class="mono">${esc(p.di || '—')}</td><td>${esc(p.nf_entrada || '—')}</td>
         <td><span class="${pg.k === 'pago' ? 'verde' : pg.k === 'pendente' ? 'verm' : 'nota'} ${podePagar(p.empresa) && temClientes(p.empresa) ? 'data-clic' : ''}" ${podePagar(p.empresa) && temClientes(p.empresa) ? `data-carga="${p.id}" title="Marcar pagamento da carga"` : ''}>${pg.txt}</span></td>
         ${comCli ? `<td>${!temClientes(p.empresa) ? '<span class="nota">—</span>' : `<span class="${podeEditar() ? 'data-clic' : ''}" ${podeEditar() ? `data-com="${p.id}" title="Comissão: valor e situação"` : ''}>${p.comissao_paga ? `<span class="verde">${p.comissao_paga_em ? dm(p.comissao_paga_em) : 'paga'}</span>` : p.comissao_valor ? `<span class="verm">${R0(p.comissao_valor)}</span>` : '<span class="nota">informar</span>'}</span>`}</td>` : ''}
-        <td>${p.rfi_link ? (/^https?:/i.test(p.rfi_link) ? `<a href="${esc(p.rfi_link)}" target="_blank" rel="noopener" title="Abrir RFI">📄</a>` : `<span title="${esc(p.rfi_link)}">📄</span>`) : '—'}</td>
+        <td>${p.rfi ? `<span class="tag ok" title="RFI no sistema${p.rfi_liberado ? ' · liberado ao cliente' : ''}">RFI${p.rfi_liberado ? ' ✓' : ''}</span>` : p.pvi ? `<span class="tag azul" title="PVI no sistema${p.pvi_liberado ? ' · liberado ao cliente' : ''}">PVI${p.pvi_liberado ? ' ✓' : ''}</span>` : p.rfi_link ? (/^https?:/i.test(p.rfi_link) ? `<a href="${esc(p.rfi_link)}" target="_blank" rel="noopener" title="Abrir RFI">📄</a>` : `<span title="${esc(p.rfi_link)}">📄</span>`) : '—'}</td>
         <td class="n">${FT(fatorEmb(p))}</td></tr>`; }).join('') : `<tr><td colspan="${cols.length}" class="vazio">Nenhum embarque com esses filtros.</td></tr>`}</tbody>
     </table></div>
   </div>
@@ -739,7 +769,7 @@ function ligarFiltroEmpresa(el) { ligarChipsEmpresas(el); }
 function renderProcessos(el) {
   if (est.abertoId) {
     const p = est.processos.find(x => x.id === est.abertoId);
-    if (p) return renderFicha(el, p);
+    if (p) return est.rel && est.rel.id === p.id && SH() ? renderRelatorio(el, p) : renderFicha(el, p);
     est.abertoId = null;
   }
   const f = est.filtro, emps = empresasFiltro();
@@ -892,6 +922,8 @@ function renderFicha(el, p) {
     </div>` : ''}
   </div>` : ''}
 
+  ${temClientes(p.empresa) ? cardRelatorios(p) : ''}
+
   <div class="card">
     <div class="topo"><h2>Fator de importação</h2><span class="nota">(câmbios R$ + nacionalização R$) ÷ FOB US$</span></div>
     <div class="fator-box">
@@ -955,6 +987,7 @@ function renderFicha(el, p) {
 
   $('#btnVoltar').onclick = () => { est.abertoId = null; abrir('processos'); };
   el.querySelectorAll('[data-irp]').forEach(a => a.onclick = ev => { ev.preventDefault(); abrirProcesso(Number(a.dataset.irp)); });
+  if (temClientes(p.empresa)) ligarRelatorios(el, p);
   if (!ed) return;
   if ($('#btnJuntar')) $('#btnJuntar').onclick = () => formJuntar(p);
   if ($('#btnSeparar')) $('#btnSeparar').onclick = async () => {
@@ -1008,6 +1041,249 @@ function linhaEstReal(l) {
     <td class="n ${cls}">${d == null ? '—' : (d > 0 ? '+' : '') + (l.fator ? FT(d) : F2.format(d))}</td><td class="n ${cls}">${pc == null ? '—' : (pc > 0 ? '+' : '') + nf(1).format(pc) + '%'}</td></tr>`;
 }
 function campo(r, v) { return `<div class="c"><div class="r">${r}</div><div class="v">${esc(v)}</div></div>`; }
+
+// ======================= Smarthub · PVI e RFI (relatórios do cliente) =======================
+// PVI = prévia (estimada); RFI = o mesmo relatório fechado com os valores reais. O motor e o PDF ficam em smarthub-pvi.js.
+const SH = () => window.SmarthubPVI;
+const clienteDe = p => (est.clientes || []).find(c => c.id === p.cliente_id)
+  || (est.clientes || []).find(c => p.cliente && c.base === baseDe(p.empresa) && c.nome.trim().toLowerCase() === String(p.cliente).trim().toLowerCase()) || null;
+let LOGO_SH = null;
+async function prepararPDF() {
+  if (!window.jspdf) await carregarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+  if (!LOGO_SH) LOGO_SH = await fetch('smarthub-logo.jpg').then(r => r.blob())
+    .then(b => new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); })).catch(() => null);
+}
+async function baixarRelatorio(p, tipo, d, btn) {
+  const txt = btn && btn.textContent; if (btn) { btn.disabled = true; btn.textContent = 'Gerando…'; }
+  try {
+    await prepararPDF();
+    d = d || p[tipo];
+    const doc = SH().pdf(window.jspdf.jsPDF, d, { tipo, logo: LOGO_SH, previa: tipo === 'rfi' ? p.pvi : null });
+    doc.save(SH().nomeArquivo(d, tipo));
+  } catch (e) { alertaErro('Não consegui gerar o PDF: ' + e.message); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = txt; } }
+}
+
+// quadro na ficha do processo
+function cardRelatorios(p) {
+  if (!SH()) return '';
+  const ed = podeEditar(), cli = clienteDe(p);
+  const bloco = tipo => {
+    const d = p[tipo], r = d ? SH().calcular(d) : null, lib = p[tipo + '_liberado'], em = p[tipo + '_atualizado_em'];
+    const nome = tipo === 'pvi' ? 'PVI · Prévia de Valores de Importação' : 'RFI · Relatório Final de Importação';
+    const rp = tipo === 'rfi' && d && p.pvi ? SH().calcular(p.pvi) : null;
+    const dif = rp ? r.total - rp.total : null;
+    return `<div class="rel-bloco ${tipo}">
+      <div class="rel-tit"><span class="rel-sigla ${tipo}">${tipo.toUpperCase()}</span><b>${nome}</b>
+        ${d ? (lib ? '<span class="tag ok">liberado para o cliente</span>' : '<span class="tag">só interno</span>') : '<span class="tag">não feito</span>'}</div>
+      ${d ? `<div class="rel-num"><div><span class="nota">Total da operação</span><b>${R(r.total)}</b></div>
+        <div><span class="nota">Fator</span><b>${r.fator != null ? SH().fmt(r.fator, 4) : '—'}</b></div>
+        <div><span class="nota">Fator com créditos</span><b>${r.fatorCred != null ? SH().fmt(r.fatorCred, 4) : '—'}</b></div>
+        ${rp ? `<div><span class="nota">x prévia</span><b class="${dif > 0.004 ? 'verm' : dif < -0.004 ? 'verde' : ''}">${dif >= 0 ? '+' : '−'}${R(Math.abs(dif))}</b></div>` : ''}</div>
+        <div class="nota">Relatório de ${dmy(d.data)}${em ? ' · salvo em ' + new Date(em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}${r.avisos.length ? ` · <span class="verm">${r.avisos.length} aviso(s)</span>` : ''}</div>` : `<div class="nota">${tipo === 'pvi' ? 'Ainda sem prévia. Preencha com as NCMs, as alíquotas, os câmbios e as despesas estimadas.' : p.pvi ? 'Quando a operação terminar, inicie o RFI: ele copia o PVI e você troca pelos valores reais.' : 'Faça o PVI primeiro: o RFI nasce dele.'}</div>`}
+      <div class="filtros" style="margin:8px 0 0">
+        ${d ? `<button class="btn" data-relpdf="${tipo}">Baixar PDF</button>` : ''}
+        ${ed && (tipo === 'pvi' || p.pvi || d) ? `<button class="btn${d ? '' : '-pri'}" data-reled="${tipo}">${d ? 'Editar' : tipo === 'pvi' ? 'Preencher PVI' : 'Iniciar RFI'}</button>` : ''}
+        ${ed && d ? `<label class="chk-fluxo"><input type="checkbox" data-rellib="${tipo}" ${lib ? 'checked' : ''}> Cliente pode ver e baixar</label>` : ''}
+      </div></div>`;
+  };
+  return `<div class="card">
+    <div class="topo"><h2>Relatórios do cliente · PVI e RFI</h2><span class="nota">${cli ? esc(cli.razao_social || cli.nome) + (cli.cnpj ? ' · ' + esc(cli.cnpj) : '') : 'cliente sem cadastro (aba Clientes)'}</span></div>
+    <div class="grade2">${bloco('pvi')}${bloco('rfi')}</div>
+  </div>`;
+}
+const dmy = s => s ? String(s).slice(8, 10) + '/' + String(s).slice(5, 7) + '/' + String(s).slice(0, 4) : '—';
+function ligarRelatorios(el, p) {
+  el.querySelectorAll('[data-relpdf]').forEach(b => b.onclick = () => baixarRelatorio(p, b.dataset.relpdf, null, b));
+  el.querySelectorAll('[data-reled]').forEach(b => b.onclick = () => abrirRelatorio(p, b.dataset.reled));
+  el.querySelectorAll('[data-rellib]').forEach(c => c.onchange = async () => {
+    const tipo = c.dataset.rellib;
+    if (c.checked && !await confirmar('Liberar para o cliente', `O cliente <b>${esc(p.cliente || '')}</b> vai poder ver e baixar o ${tipo.toUpperCase()} deste processo no portal. Confirma?`, 'Liberar')) { c.checked = false; return; }
+    await gravar('imp_processos', { [tipo + '_liberado']: c.checked }, p.id, p);
+  });
+}
+function abrirRelatorio(p, tipo) {
+  const cli = clienteDe(p);
+  const base = p[tipo] || (tipo === 'pvi' ? SH().novo(p, cli) : SH().paraRFI(p.pvi));
+  est.rel = { id: p.id, tipo, d: JSON.parse(JSON.stringify(base)), novo: !p[tipo], sujo: !p[tipo] };
+  redesenhar(); window.scrollTo(0, 0);
+}
+
+// tela de preencher (PVI ou RFI)
+function renderRelatorio(el, p) {
+  const { tipo, d } = est.rel, rfi = tipo === 'rfi', pv = rfi ? p.pvi : null;
+  const ed = podeEditar();
+  const inp = (k, rot, o = {}) => `<label class="${o.cls || ''}"><span>${rot}</span><input data-k="${k}" value="${esc(d[k] ?? '')}" ${o.tipo === 'date' ? 'type="date"' : o.num ? 'inputmode="decimal"' : ''} ${o.ph ? `placeholder="${esc(o.ph)}"` : ''} ${ed ? '' : 'disabled'}></label>`;
+  const chk = (k, rot) => `<label class="chk-fluxo rel-ok"><input type="checkbox" data-k="${k}" ${d[k] ? 'checked' : ''} ${ed ? '' : 'disabled'}> ${rot}</label>`;
+  const prevDe = (g, i) => pv && pv[g] && pv[g][i] && pv[g][i].nome === d[g][i].nome && pv[g][i].valor !== '' ? `prévia ${pv[g][i].valor}` : '';
+  const grupo = (g, tit, dica) => `<div class="card"><div class="topo"><h2>${tit}</h2><span class="nota">${dica}</span><span class="acoes"><b id="tot_${g}"></b></span></div>
+    <div class="rel-linhas">${(d[g] || []).map((x, i) => `<div class="rel-linha">
+      <input class="rl-nome" data-g="${g}" data-i="${i}" data-c="nome" value="${esc(x.nome)}" ${ed ? '' : 'disabled'}>
+      <input class="rl-val" data-g="${g}" data-i="${i}" data-c="valor" inputmode="decimal" value="${esc(x.valor ?? '')}" placeholder="${esc(prevDe(g, i) || '0,00')}" ${ed ? '' : 'disabled'}>
+      ${ed ? `<button class="btn btn-mini" data-rmg="${g}" data-i="${i}" title="Tirar esta linha">✕</button>` : ''}</div>`).join('')}</div>
+    ${ed ? `<button class="btn btn-mini" data-addg="${g}" style="margin-top:6px">+ linha</button>` : ''}</div>`;
+  const imp = d.importador || (d.importador = {});
+  el.innerHTML = `<button class="btn voltar" id="relVoltar">← Voltar ao processo</button>
+  <div class="ficha-tit"><h2><span class="rel-sigla ${tipo}">${tipo.toUpperCase()}</span> ${rfi ? 'Relatório Final de Importação' : 'Prévia de Valores de Importação'} · ${esc(p.cliente || '')} · ${esc(p.fornecedor)}</h2>
+    <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn" id="relPdf">Baixar PDF</button>
+      ${ed ? `${!est.rel.novo && est.rel.tipo === 'rfi' ? '<button class="btn btn-perigo" id="relDescartar">Descartar RFI</button>' : ''}<button class="btn-pri" id="relSalvar">Salvar</button>` : ''}
+    </span></div>
+  ${rfi ? '<div class="nota" style="margin:-4px 0 12px">No RFI, troque cada valor pelo real. Nos impostos, use a linha "valor real (DUIMP)" quando o valor pago for diferente do calculado. O PDF sai em verde e compara com a prévia no resumo.</div>' : ''}
+  <div class="rel-tela">
+  <div class="rel-form">
+    <div class="card"><div class="topo"><h2>Importador e carga</h2>${ed && clienteDe(p) ? '<span class="acoes"><button class="btn btn-mini" id="relDoCadastro">Puxar do cadastro do cliente</button></span>' : ''}</div>
+      <div class="form">
+        <label><span>Data do relatório</span><input type="date" data-k="data" value="${esc(d.data || '')}" ${ed ? '' : 'disabled'}></label>
+        <label><span>Importador (razão social)</span><input data-imp="nome" value="${esc(imp.nome || '')}" ${ed ? '' : 'disabled'}></label>
+        <label><span>CNPJ</span><input data-imp="cnpj" value="${esc(imp.cnpj || '')}" ${ed ? '' : 'disabled'}></label>
+        <label><span>Regime tributário (fator com créditos)</span><select data-k="regime" ${ed ? '' : 'disabled'}>${Object.entries(SH().REGIMES).map(([k, n]) => `<option value="${k}" ${d.regime === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label class="largo"><span>Endereço do importador</span><input data-imp="endereco" value="${esc(imp.endereco || '')}" ${ed ? '' : 'disabled'}></label>
+        ${inp('exportador', 'Exportador')}${inp('equipamento', 'Tipo de equipamento', { ph: 'LCL, 1x20ST, 40HQ…' })}${inp('volumes', 'Volumes')}
+        ${inp('peso', 'Peso bruto (kg)')}${inp('cbm', 'Metragem cúbica (CBM)')}${inp('incoterm', 'Incoterm')}
+        ${inp('origem', 'Origem')}${inp('destino', 'Destino')}${inp('etd', rfi ? 'Data do embarque' : 'ETD (embarque)', { tipo: 'date' })}${inp('eta', rfi ? 'Data da chegada' : 'ETA (chegada)', { tipo: 'date' })}
+        ${inp('bl', 'BL / AWB')}${inp('duimp', 'DUIMP')}
+      </div></div>
+
+    <div class="card"><div class="topo"><h2>Mercadoria, frete e câmbio</h2><span class="nota">marque "realizado" quando a taxa já estiver fechada</span></div>
+      <div class="form">
+        ${inp('fob_usd', 'Valor da mercadoria (US$)', { num: true })}${inp('sinal_pct', 'Sinal (%) · o resto é saldo', { num: true })}
+        <div>${inp('tx_sinal', 'Câmbio do sinal', { num: true })}${chk('ok_sinal', 'realizado')}</div>
+        <div>${inp('tx_saldo', 'Câmbio do saldo', { num: true })}${chk('ok_saldo', 'realizado')}</div>
+        ${inp('frete_usd', 'Frete internacional (US$)', { num: true })}${inp('seguro_usd', 'Seguro internacional (US$)', { num: true, ph: 'entra no valor aduaneiro' })}
+        <div>${inp('tx_frete', 'Câmbio do frete', { num: true })}${chk('ok_frete', 'realizado')}</div>
+        <div>${inp('tx_duimp', 'Câmbio da DUIMP (base dos impostos)', { num: true })}${chk('ok_duimp', 'realizado')}</div>
+        ${inp('data_duimp', 'Data da DUIMP', { tipo: 'date' })}
+      </div></div>
+
+    <div class="card"><div class="topo"><h2>NCMs e alíquotas</h2><span class="nota">informe o FOB de cada NCM (o % sai sozinho) ou, se preferir, só o %</span><span class="acoes"><b id="tot_imp"></b></span></div>
+      <div class="tabela-wrap"><table class="rel-ncm"><thead><tr><th>NCM</th><th class="n">FOB US$</th><th class="n">% carga</th>${SH().IMPOSTOS.map(([, n]) => `<th class="n">${n} %</th>`).join('')}<th class="n">Base R$</th><th class="n">Impostos R$</th>${ed ? '<th></th>' : ''}</tr></thead>
+      <tbody>${d.ncms.map((x, i) => `<tr>
+        <td><input class="ci" data-ncm="${i}" data-c="ncm" value="${esc(x.ncm || '')}" placeholder="0000.00.00" ${ed ? '' : 'disabled'}></td>
+        <td><input class="ci n" data-ncm="${i}" data-c="fob_usd" inputmode="decimal" value="${esc(x.fob_usd ?? '')}" ${ed ? '' : 'disabled'}></td>
+        <td><input class="ci n" data-ncm="${i}" data-c="pct" inputmode="decimal" value="${esc(x.pct ?? '')}" ${ed ? '' : 'disabled'}></td>
+        ${SH().IMPOSTOS.map(([k]) => `<td><input class="ci n" data-ncm="${i}" data-c="${k}" inputmode="decimal" value="${esc(x[k] ?? '')}" ${ed ? '' : 'disabled'}></td>`).join('')}
+        <td class="n" id="nb_${i}"></td><td class="n" id="nt_${i}"></td>
+        ${ed ? `<td><button class="btn btn-mini" data-rmncm="${i}" title="Tirar esta NCM">✕</button></td>` : ''}</tr>
+        ${rfi ? `<tr class="rel-real"><td colspan="3" class="nota">valor real (DUIMP), em R$</td>${SH().IMPOSTOS.map(([k]) => `<td><input class="ci n" data-real="${i}" data-c="${k}" inputmode="decimal" value="${esc((x.real || {})[k] ?? '')}" ${ed ? '' : 'disabled'} id="rr_${i}_${k}"></td>`).join('')}<td colspan="${ed ? 3 : 2}"></td></tr>` : ''}`).join('')}</tbody></table></div>
+      ${ed ? '<button class="btn btn-mini" id="relAddNcm" style="margin-top:6px">+ NCM</button>' : ''}
+      <div class="nota" style="margin-top:6px">Valor aduaneiro (CIF) = mercadoria + frete + seguro, pelo câmbio da DUIMP. II, PIS e COFINS sobre o CIF; IPI sobre CIF + II; ICMS por dentro, com Siscomex e AFRMM na base. Centavos truncados, como na DUIMP.</div>
+    </div>
+
+    ${grupo('frete_extra', 'Frete internacional · outras cobranças', 'taxas do agente / desconsolidação, em R$ (o frete em US$ já entra pelo câmbio)')}
+    ${grupo('portuario', '6 · Custo portuário', 'R$ · linha vazia ou zero não sai no PDF')}
+    ${grupo('servicos', '7 · Custo serviços nacionais', 'R$')}
+    ${grupo('frete_nac', '8 · Frete nacional', 'R$')}
+    <div class="card"><div class="topo"><h2>Observações</h2><span class="nota">saem no fim do PDF</span></div>
+      <textarea data-k="obs" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit" ${ed ? '' : 'disabled'}>${esc(d.obs || '')}</textarea></div>
+  </div>
+  <div class="rel-lado"><div class="card rel-totais ${tipo}" id="relTotais"></div></div>
+  </div>`;
+
+  const atualizar = () => {
+    const r = SH().calcular(d), rp = pv ? SH().calcular(pv) : null, f4 = v => v != null ? SH().fmt(v, 4) : '—';
+    r.ncms.forEach((x, i) => { const b = $('#nb_' + i), t = $('#nt_' + i); if (b) b.textContent = F2.format(x.base); if (t) t.textContent = F2.format(x.v.total);
+      if (rfi) for (const [k] of SH().IMPOSTOS) { const e = $(`#rr_${i}_${k}`); if (e) e.placeholder = F2.format(x.calc[k]); } });
+    const tg = { frete_extra: r.freteLinhas.filter(x => !x.auto).reduce((s2, x) => s2 + x.valor, 0), portuario: r.areas.portuario, servicos: r.areas.servicos, frete_nac: r.areas.frete_nac };
+    for (const [g, v] of Object.entries(tg)) { const e = $('#tot_' + g); if (e) e.textContent = R(v); }
+    $('#tot_imp').textContent = R(r.tot.total);
+    $('#relTotais').innerHTML = `<div class="rel-sigla ${tipo}" style="margin-bottom:8px">${tipo.toUpperCase()}</div>
+      <div class="nota">Valor total da operação</div><div class="rel-total">${R(r.total)}</div>
+      ${rp ? `<div class="nota">prévia ${R(rp.total)} · <b class="${r.total - rp.total > 0.004 ? 'verm' : 'verde'}">${r.total - rp.total >= 0 ? '+' : '−'}${R(Math.abs(r.total - rp.total))}</b></div>` : ''}
+      <div class="rel-fat"><div><span class="nota">Fator</span><b>${f4(r.fator)}</b>${rp ? `<span class="nota">prévia ${f4(rp.fator)}</span>` : ''}</div>
+        <div><span class="nota">Com créditos</span><b>${f4(r.fatorCred)}</b>${rp ? `<span class="nota">prévia ${f4(rp.fatorCred)}</span>` : ''}</div></div>
+      <table class="rel-areas">${SH().AREAS.map(a => `<tr><td><i style="background:${a.cor}"></i>${a.num} · ${a.nome}</td><td class="n">${F2.format(r.areas[a.k])}</td>${rp ? `<td class="n nota">${F2.format(rp.areas[a.k])}</td>` : ''}</tr>`).join('')}</table>
+      <div class="nota" style="margin-top:6px">CIF ${R(r.cif)} · mercadoria ${R(r.mercBRL)}</div>
+      ${r.avisos.length ? `<div class="rel-avisos">${r.avisos.map(a => `<div>• ${esc(a)}</div>`).join('')}</div>` : ''}
+      ${est.rel.sujo ? '<div class="nota verm" style="margin-top:8px">Alterações não salvas.</div>' : ''}`;
+  };
+  atualizar();
+  const sujo = () => { if (!est.rel.sujo) { est.rel.sujo = true; } atualizar(); };
+  el.querySelectorAll('[data-k]').forEach(i => i.addEventListener(i.type === 'checkbox' || i.tagName === 'SELECT' ? 'change' : 'input', () => { d[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.value; sujo(); }));
+  el.querySelectorAll('[data-imp]').forEach(i => i.addEventListener('input', () => { imp[i.dataset.imp] = i.value; sujo(); }));
+  el.querySelectorAll('[data-ncm]').forEach(i => i.addEventListener('input', () => { d.ncms[+i.dataset.ncm][i.dataset.c] = i.value; sujo(); }));
+  el.querySelectorAll('[data-real]').forEach(i => i.addEventListener('input', () => { const x = d.ncms[+i.dataset.real]; x.real = x.real || {};
+    if (i.value.trim() === '') delete x.real[i.dataset.c]; else x.real[i.dataset.c] = i.value; sujo(); }));
+  el.querySelectorAll('[data-g]').forEach(i => i.addEventListener('input', () => { d[i.dataset.g][+i.dataset.i][i.dataset.c] = i.value; sujo(); }));
+  const refazer = () => { est.rel.sujo = true; const y = window.scrollY; renderRelatorio(el, p); window.scrollTo(0, y); };
+  el.querySelectorAll('[data-addg]').forEach(b => b.onclick = () => { (d[b.dataset.addg] = d[b.dataset.addg] || []).push({ nome: '', valor: '' }); refazer(); });
+  el.querySelectorAll('[data-rmg]').forEach(b => b.onclick = () => { d[b.dataset.rmg].splice(+b.dataset.i, 1); refazer(); });
+  el.querySelectorAll('[data-rmncm]').forEach(b => b.onclick = () => { d.ncms.splice(+b.dataset.rmncm, 1); if (!d.ncms.length) d.ncms.push({ ncm: '', fob_usd: '', pct: '', ii: '', ipi: '', pis: '2,1', cofins: '9,65', icms: '18', real: {} }); refazer(); });
+  if ($('#relAddNcm')) $('#relAddNcm').onclick = () => { const u = d.ncms[d.ncms.length - 1] || {};
+    d.ncms.push({ ncm: '', fob_usd: '', pct: '', ii: '', ipi: '', pis: u.pis ?? '2,1', cofins: u.cofins ?? '9,65', icms: u.icms ?? '18', real: {} }); refazer(); };
+  if ($('#relDoCadastro')) $('#relDoCadastro').onclick = () => { const c = clienteDe(p);
+    d.importador = { nome: c.razao_social || c.nome, cnpj: c.cnpj || '', endereco: c.endereco || '' }; d.regime = c.regime || d.regime; refazer(); };
+  $('#relVoltar').onclick = async () => {
+    if (est.rel.sujo && ed && !await confirmar('Sair sem salvar?', 'As alterações deste relatório vão se perder.', 'Sair sem salvar')) return;
+    est.rel = null; redesenhar(); window.scrollTo(0, 0);
+  };
+  $('#relPdf').onclick = ev => baixarRelatorio(p, tipo, d, ev.target);
+  if ($('#relSalvar')) $('#relSalvar').onclick = async ev => {
+    const b = ev.target; b.disabled = true;
+    try {
+      await gravar('imp_processos', { [tipo]: JSON.parse(JSON.stringify(d)), [tipo + '_atualizado_em']: new Date().toISOString() }, p.id, p, true);
+      est.rel.sujo = false; est.rel.novo = false; atualizar();
+      b.textContent = 'Salvo ✓'; setTimeout(() => { if (b.isConnected) { b.textContent = 'Salvar'; b.disabled = false; } }, 1500);
+      if (!est.demo) recarregar().catch(() => {});
+    } catch (e) { b.disabled = false; }
+  };
+  if ($('#relDescartar')) $('#relDescartar').onclick = async () => {
+    if (!await confirmar('Descartar o RFI', 'O RFI deste processo será apagado (o PVI continua). Se ele estava liberado, o cliente deixa de ver. Continuar?', 'Descartar')) return;
+    await gravar('imp_processos', { rfi: null, rfi_liberado: false, rfi_atualizado_em: null }, p.id, p, true);
+    est.rel = null; await depoisDeGravar();
+  };
+}
+
+// ======================= Clientes (Smarthub) =======================
+function renderClientes(el) {
+  const ed = podeEditar(), bases = [...new Set(empresasVisiveis().filter(temClientes).map(baseDe))];
+  const lista = (est.clientes || []).filter(c => bases.includes(c.base)).sort((a, b) => a.nome.localeCompare(b.nome));
+  const procsDe = c => est.processos.filter(p => p.cliente_id === c.id || (!p.cliente_id && p.cliente && p.cliente.trim().toLowerCase() === c.nome.toLowerCase()));
+  el.innerHTML = `<div class="card">
+    <div class="topo"><h2>Clientes da assessoria</h2><span class="nota">razão social, CNPJ e endereço saem no PVI e no RFI; o regime define o fator com créditos</span>
+      <div class="acoes">${ed ? '<button class="btn-pri" id="cliNovo">+ Novo cliente</button>' : ''}</div></div>
+    <div class="tabela-wrap"><table><thead><tr><th>Cliente</th><th>Razão social</th><th>CNPJ</th><th>Regime</th><th class="n">Processos</th><th class="n">Em aberto</th><th>PVI · RFI</th><th>Situação</th>${ed ? '<th></th>' : ''}</tr></thead>
+    <tbody>${lista.length ? lista.map(c => { const ps = procsDe(c); return `<tr>
+      <td><b>${esc(c.nome)}</b></td><td>${esc(c.razao_social || '—')}${c.endereco ? `<div class="nota">${esc(c.endereco)}</div>` : ''}</td><td class="mono">${esc(c.cnpj || '—')}</td>
+      <td>${esc(SH() ? SH().REGIMES[c.regime] || c.regime : c.regime)}</td><td class="n">${ps.length}</td><td class="n">${ps.filter(p => p.status === 'aberto').length}</td>
+      <td>${ps.filter(p => p.pvi).length} · ${ps.filter(p => p.rfi).length}</td>
+      <td>${c.ativo ? '<span class="tag ok">ativo</span>' : '<span class="tag">inativo</span>'}</td>
+      ${ed ? `<td><button class="btn btn-mini" data-cli="${c.id}">Editar</button></td>` : ''}</tr>`; }).join('') : `<tr><td colspan="9" class="vazio">Nenhum cliente cadastrado.</td></tr>`}</tbody></table></div>
+    ${!(est.clientes || []).length ? '<div class="nota" style="margin-top:8px">Se a lista não carrega, falta criar a tabela de clientes no banco (MIGRACAO-SMARTHUB-PVI-RFI-2026-12-01.sql).</div>' : ''}
+  </div>`;
+  if ($('#cliNovo')) $('#cliNovo').onclick = () => formCliente(null, bases[0]);
+  el.querySelectorAll('[data-cli]').forEach(b => b.onclick = () => formCliente(est.clientes.find(c => c.id === Number(b.dataset.cli))));
+}
+function formCliente(c, base) {
+  const novo = !c; c = c || { base: base || 'smarthub', regime: 'real', ativo: true };
+  form(novo ? 'Novo cliente' : 'Editar cliente', [['', [
+    ['nome', 'Nome curto (como aparece nos processos)', 'text'], ['razao_social', 'Razão social', 'text'], ['cnpj', 'CNPJ', 'text'],
+    ['regime', 'Regime tributário', 'select', Object.entries(SH().REGIMES)], ['endereco', 'Endereço completo', 'area'],
+    ['observacao', 'Observação', 'area'], ['ativo', 'Cliente ativo', 'chk'],
+  ]]], c, async v => {
+    if (!v.nome) throw new Error('Informe o nome curto.');
+    const reg = { ...v, base: c.base };
+    if (est.demo) { if (novo) est.clientes.push({ id: Date.now(), ...reg }); else Object.assign(c, reg); return redesenhar(); }
+    const q = novo ? sb.from('imp_clientes').insert(reg) : sb.from('imp_clientes').update(reg).eq('id', c.id);
+    const { error } = await q; if (error) throw new Error(/duplicate|unique/i.test(error.message) ? 'Já existe um cliente com esse nome.' : error.message);
+    // processos com o nome antigo acompanham o novo nome
+    if (!novo && c.nome !== v.nome) await sb.from('imp_processos').update({ cliente: v.nome }).eq('cliente_id', c.id);
+    await recarregar();
+  });
+}
+// processo da assessoria: o nome do cliente aponta para o cadastro (cria se ainda não existir)
+async function vincularCliente(reg) {
+  if (!reg.cliente) { reg.cliente_id = null; return; }
+  if (!est.clientes) return;
+  const base = baseDe(reg.empresa), nome = reg.cliente.trim();
+  let c = est.clientes.find(x => x.base === base && x.nome.trim().toLowerCase() === nome.toLowerCase());
+  if (!c && !est.demo) {
+    const { data, error } = await sb.from('imp_clientes').insert({ base, nome }).select('*').single();
+    if (error) throw new Error('Não consegui cadastrar o cliente: ' + error.message);
+    c = data; est.clientes.push(c);
+  }
+  if (c) { reg.cliente_id = c.id; reg.cliente = c.nome; }
+}
 
 // ======================= Calculadora aduaneira =======================
 // motor da calculadora aduaneira — método da planilha MATRIZ NEW - VALIDAÇÃO DI (cenário próprio)
@@ -2035,7 +2311,7 @@ function formDados(p) {
       ['bl', 'BL / AWB', 'text'], ['porto_origem', 'Origem', 'lista', lista('porto_origem')], ['porto_destino', 'Destino', 'lista', lista('porto_destino')],
       ['logistica', 'Agente de carga', 'lista', lista('logistica')], ['agente_ref', 'Referência do agente', 'text'],
       ['despachante', 'Despachante', 'lista', lista('despachante')], ['despachante_ref', 'Referência do despachante', 'text'], ['processo', 'Nº processo (despachante)', 'text'],
-      ['frete_usd', 'Frete internacional (US$)', 'num'], ['nf_entrada', 'NF de entrada', 'text'], ['rfi_link', 'RFI · relatório final (link ou caminho do PDF)', 'text'],
+      ['frete_usd', 'Frete internacional (US$)', 'num'], ['nf_entrada', 'NF de entrada', 'text'], ['rfi_link', 'RFI antigo, feito no Excel (link ou nome do PDF)', 'text'],
     ]],
     ['Assessoria (importação para cliente)', [['comissao_valor', 'Comissão (R$) · o recebimento é marcado na ficha do processo', 'num']]],
     ['Fornecedor', [['_pais', 'País', 'lista', paises], ['_cond', 'Condição de pagamento', 'text']]],
@@ -2045,6 +2321,7 @@ function formDados(p) {
     v.empresa = Number(v.empresa);
     const { _pais, _cond, _outros, ...reg } = v;
     if (!temClientes(v.empresa)) { reg.cliente = null; delete reg.comissao_valor; }
+    else await vincularCliente(reg);
     const bv = baseDe(v.empresa), f = ((est.porBase[bv] || {}).forn || {})[v.fornecedor];
     if (!f || f.pais !== _pais || f.condicao_pagamento !== _cond)
       await gravarFornecedor({ nome: v.fornecedor, pais: _pais, condicao_pagamento: _cond }, bv);
@@ -2473,6 +2750,7 @@ async function recarregar() {
   est.porBase = {};
   const pb = b => est.porBase[b || 'grupo'] || (est.porBase[b || 'grupo'] = { forn: {}, aliq: {}, prod: {} });
   for (const f of forns) pb(f.base).forn[f.nome] = f;
+  try { est.clientes = (await buscarTodos(() => sb.from('imp_clientes').select('*').order('nome'))).map(numerico); } catch (_) { est.clientes = []; }
   try { const pr = await buscarTodos(() => sb.from('imp_produtos').select('*').order('codigo')); for (const x of pr) pb(x.base).prod[chaveProd(x.codigo)] = numerico(x); } catch (_) {}
   try { const al = await buscarTodos(() => sb.from('imp_aliquotas').select('*').order('familia')); for (const a of al) pb(a.base).aliq[a.familia] = numerico(a); } catch (_) {}
   // precificação: o banco só devolve para quem tem a área "precificacao" (Rodrigo e os donos)
@@ -2502,6 +2780,7 @@ async function iniciar() {
     est.demo = true;
     est.perfil = { nome: 'Demonstração', ativo: true, admin: true };
     Object.assign(est, window.IMP_DEMO);
+    if (window.IMP_DEMO.empresas) aplicarEmpresas(window.IMP_DEMO.empresas);
     est.porBase = { grupo: { forn: est.fornecedores || {}, aliq: est.aliquotas || {}, prod: est.produtos || {} } }; usarBase('grupo');
     $('#usuario').textContent = 'Demonstração'; $('#btnSair').hidden = true;
     return mostrarApp();
