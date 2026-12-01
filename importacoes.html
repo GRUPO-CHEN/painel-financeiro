@@ -1251,6 +1251,8 @@ function renderClientes(el) {
       ${ed ? `<td><button class="btn btn-mini" data-cli="${c.id}">Editar</button></td>` : ''}</tr>`; }).join('') : `<tr><td colspan="9" class="vazio">Nenhum cliente cadastrado.</td></tr>`}</tbody></table></div>
     ${!(est.clientes || []).length ? '<div class="nota" style="margin-top:8px">Se a lista não carrega, falta criar a tabela de clientes no banco (MIGRACAO-SMARTHUB-PVI-RFI-2026-12-01.sql).</div>' : ''}
   </div>`;
+  if (podeGerirAcessos()) el.insertAdjacentHTML('beforeend', cardAcessos(lista));
+  ligarAcessos(el, lista);
   if ($('#cliNovo')) $('#cliNovo').onclick = () => formCliente(null, bases[0]);
   el.querySelectorAll('[data-cli]').forEach(b => b.onclick = () => formCliente(est.clientes.find(c => c.id === Number(b.dataset.cli))));
 }
@@ -1271,6 +1273,71 @@ function formCliente(c, base) {
     await recarregar();
   });
 }
+// acesso dos clientes ao portal (grupo-chen.github.io/smarthub/cliente): a gestora cria, troca a senha e bloqueia
+const PORTAL_CLIENTE = 'https://grupo-chen.github.io/smarthub/cliente/';
+const podeGerirAcessos = () => !!est.perfil && (est.perfil.admin || (podeEditar() && (est.perfil.areas || []).includes('imp_gestor')));
+function cardAcessos(lista) {
+  const ac = est.acessos || [];
+  const quando = t => t ? new Date(t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'nunca entrou';
+  return `<div class="card">
+    <div class="topo"><h2>Acesso dos clientes ao portal</h2><span class="nota">o cliente vê só os processos dele e baixa o PVI e o RFI que você liberar · <a href="${PORTAL_CLIENTE}" target="_blank" rel="noopener">abrir o portal</a></span></div>
+    ${est.acessosErro ? `<div class="nota verm">${esc(est.acessosErro)}</div>` : ''}
+    <div class="tabela-wrap"><table><thead><tr><th>Cliente</th><th>Login (e-mail)</th><th>Nome</th><th>Último acesso</th><th>Situação</th><th></th></tr></thead>
+    <tbody>${lista.filter(c => c.ativo || ac.some(a => a.cliente_id === c.id)).map(c => { const da = ac.filter(a => a.cliente_id === c.id);
+      return (da.length ? da : [null]).map((a, i) => `<tr>
+        <td>${i ? '' : `<b>${esc(c.nome)}</b>`}</td>
+        ${a ? `<td class="mono">${esc(a.email)}</td><td>${esc(a.nome || '')}</td><td class="d">${quando(a.ultimo_acesso)}</td>
+          <td>${a.ativo ? '<span class="tag ok">liberado</span>' : '<span class="tag alerta">bloqueado</span>'}</td>
+          <td class="n"><button class="btn btn-mini" data-acsenha="${a.id}">Nova senha</button> <button class="btn btn-mini" data-acativo="${a.id}" data-v="${a.ativo ? 0 : 1}">${a.ativo ? 'Bloquear' : 'Liberar'}</button>${i === da.length - 1 ? ` <button class="btn btn-mini" data-acnovo="${c.id}">+ Outro login</button>` : ''}</td>`
+        : `<td colspan="4" class="nota">sem acesso ao portal</td><td class="n"><button class="btn btn-mini" data-acnovo="${c.id}">Criar acesso</button></td>`}</tr>`).join(''); }).join('') || '<tr><td colspan="6" class="vazio">Cadastre um cliente primeiro.</td></tr>'}</tbody></table></div>
+  </div>`;
+}
+function mostrarSenha(tit, email, senha) {
+  const msg = `Olá! Seu acesso à área do cliente Smarthub:\n${PORTAL_CLIENTE}\nLogin: ${email}\nSenha provisória: ${senha}\nNo primeiro acesso, troque a senha em "Trocar senha".`;
+  const m = abrirModal(`<h2>${tit}</h2><div class="info" style="margin:6px 0 10px">Login: <b>${esc(email)}</b><br>Senha provisória: <b style="font-size:16px" class="mono">${esc(senha)}</b></div>
+    <div class="nota">A senha não fica guardada: copie agora a mensagem e mande ao cliente.</div>
+    <textarea readonly rows="5" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:13px">${esc(msg)}</textarea>
+    <div class="rodape"><button class="btn" id="acCopiar">Copiar mensagem</button><button class="btn-pri" data-fechar>Fechar</button></div>`);
+  m.querySelector('#acCopiar').onclick = ev => { const t = m.querySelector('textarea'); t.select(); try { navigator.clipboard.writeText(t.value); } catch (_) { document.execCommand('copy'); } ev.target.textContent = 'Copiado ✓'; };
+}
+// criar login e gerar senha nova: funções do banco (smarthub_criar_acesso / smarthub_nova_senha), que só mexem em login de cliente
+async function chamarAcesso(corpo) {
+  const { data, error } = corpo.acao === 'criar'
+    ? await sb.rpc('smarthub_criar_acesso', { p_email: corpo.email, p_nome: corpo.nome || '', p_cliente: corpo.cliente_id })
+    : await sb.rpc('smarthub_nova_senha', { p_id: corpo.id });
+  if (error) throw new Error(error.message);
+  return data;
+}
+function ligarAcessos(el, lista) {
+  el.querySelectorAll('[data-acnovo]').forEach(b => b.onclick = () => {
+    const c = lista.find(x => x.id === Number(b.dataset.acnovo));
+    form(`Criar acesso · ${esc(c.nome)}`, [['', [['email', 'E-mail do cliente (vira o login)', 'text'], ['nome', 'Nome da pessoa (opcional)', 'text']]]], {}, async v => {
+      if (!v.email) throw new Error('Informe o e-mail.');
+      const r = await chamarAcesso({ acao: 'criar', email: v.email, nome: v.nome || '', cliente_id: c.id });
+      await carregarAcessos(); redesenhar(); mostrarSenha('Acesso criado', r.email, r.senha);
+    });
+  });
+  el.querySelectorAll('[data-acsenha]').forEach(b => b.onclick = async () => {
+    const a = est.acessos.find(x => x.id === b.dataset.acsenha);
+    if (!await confirmar('Gerar senha nova', `A senha atual de <b>${esc(a.email)}</b> para de funcionar. Continuar?`, 'Gerar senha')) return;
+    try { const r = await chamarAcesso({ acao: 'nova_senha', id: a.id }); mostrarSenha('Senha nova', r.email, r.senha); } catch (e) { alertaErro(e.message); }
+  });
+  el.querySelectorAll('[data-acativo]').forEach(b => b.onclick = async () => {
+    const a = est.acessos.find(x => x.id === b.dataset.acativo), liberar = b.dataset.v === '1';
+    if (!liberar && !await confirmar('Bloquear acesso', `<b>${esc(a.email)}</b> não vai mais conseguir entrar no portal (dá para liberar de novo depois). Continuar?`, 'Bloquear')) return;
+    const { error } = await sb.rpc('smarthub_ativar_acesso', { p_id: a.id, p_ativo: liberar });
+    if (error) return alertaErro(error.message);
+    await carregarAcessos(); redesenhar();
+  });
+}
+async function carregarAcessos() {
+  est.acessos = []; est.acessosErro = '';
+  if (est.demo || !podeGerirAcessos()) return;
+  const { data, error } = await sb.rpc('smarthub_acessos');
+  if (error) est.acessosErro = /smarthub_acessos|function/i.test(error.message) ? 'Falta ligar o portal no banco (MIGRACAO-SMARTHUB-PORTAL).' : error.message;
+  else est.acessos = data || [];
+}
+
 // processo da assessoria: o nome do cliente aponta para o cadastro (cria se ainda não existir)
 async function vincularCliente(reg) {
   if (!reg.cliente) { reg.cliente_id = null; return; }
@@ -2751,6 +2818,7 @@ async function recarregar() {
   const pb = b => est.porBase[b || 'grupo'] || (est.porBase[b || 'grupo'] = { forn: {}, aliq: {}, prod: {} });
   for (const f of forns) pb(f.base).forn[f.nome] = f;
   try { est.clientes = (await buscarTodos(() => sb.from('imp_clientes').select('*').order('nome'))).map(numerico); } catch (_) { est.clientes = []; }
+  if (empresasVisiveis().some(temClientes)) await carregarAcessos().catch(() => {});
   try { const pr = await buscarTodos(() => sb.from('imp_produtos').select('*').order('codigo')); for (const x of pr) pb(x.base).prod[chaveProd(x.codigo)] = numerico(x); } catch (_) {}
   try { const al = await buscarTodos(() => sb.from('imp_aliquotas').select('*').order('familia')); for (const a of al) pb(a.base).aliq[a.familia] = numerico(a); } catch (_) {}
   // precificação: o banco só devolve para quem tem a área "precificacao" (Rodrigo e os donos)
