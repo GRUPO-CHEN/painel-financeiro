@@ -439,7 +439,8 @@ function gerarExcelEstimativa(ExcelJS, d) {
     [43, '(+) Créditos (IPI + ICMS)', `=${CRED}*IF(${EP}=${E2},${CRF[1]},${CRF[0]})`, N2, false],
     [44, '(=) Margem 2, R$', '=IFERROR({c}41+{c}43,"")', N2, true],
     [45, 'Margem 2, %', '=IFERROR({c}44/{c}37,"")', PCT, true],
-    [46, 'Confere com a margem desejada?', '=IFERROR(IF(ABS({c}45-{c}18)<0.00005,"ok","verificar"),"")', null, false],
+    [46, 'Markup de venda (preço de tabela ÷ FOB US$)', `=IFERROR({c}35/${FOBU},"")`, N4, true],
+    [47, 'Confere com a margem desejada?', '=IFERROR(IF(ABS({c}45-{c}18)<0.00005,"ok","verificar"),"")', null, false],
     ['sub', 48, `=${EMP[0].nome}&" sem crédito de impostos (referência, como na planilha antiga)"`],
     [49, 'Preço de tabela, R$', preco(CUSTO, IMP[0]), N2, false],
     [50, 'Fator de venda (preço de tabela ÷ FOB unitário)', `=IFERROR({c}49/${FOBU},"")`, N4, false],
@@ -456,7 +457,7 @@ function gerarExcelEstimativa(ExcelJS, d) {
     [35, se(`IF(${EP}=${E2},J25,J20)`), N2, false], [36, se(`J35*${DESC}`), N2, false], [37, se('J35-J36'), N2, true],
     [38, se(CUSTO), N2, false], [39, se(`J37*IF(${EP}=${E2},${IMP[1]},${IMP[0]})`), N2, false], [40, se(`J37*${COM}`), N2, false],
     [41, se('J37-J38-J39-J40'), N2, true], [42, se('J41/J37'), PCT, false], [43, se(`${CRED}*IF(${EP}=${E2},${CRF[1]},${CRF[0]})`), N2, false],
-    [44, se('J41+J43'), N2, true], [45, se('J44/J37'), PCT, true]]
+    [44, se('J41+J43'), N2, true], [45, se('J44/J37'), PCT, true], [46, se(`J35/${FOBU}`), N4, true]]
     .forEach(([r, f, fmt, neg]) => put(PR, 'J' + r, f, { font: neg ? F.lblb : F.lbl, fmt, align: DIR }));
   for (const r of [20, 25]) for (const c of MG) PR.getCell(c + r).fill = P.dest;
   for (const c of [...MG, 'J']) PR.getCell(c + 32).fill = P.cen;

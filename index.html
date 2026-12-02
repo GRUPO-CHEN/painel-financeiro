@@ -378,6 +378,28 @@ const parseISO = s => { const [a, m, d] = s.split('-').map(Number); return new D
 const ddmm = s => s.slice(8, 10) + '/' + s.slice(5, 7);
 const ddmmaa = s => s.slice(8, 10) + '/' + s.slice(5, 7) + '/' + s.slice(2, 4);
 const somaDias = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return iso(d); };
+// ---- dias úteis bancários: feriados nacionais + São Paulo (cidade e estado) + 31/12 (sem expediente bancário)
+const _feriados = {};
+function feriadosDoAno(a) {
+  if (_feriados[a]) return _feriados[a];
+  // Páscoa (algoritmo de Meeus/Jones/Butcher)
+  const A = a % 19, B = Math.floor(a / 100), C = a % 100, D = Math.floor(B / 4), E = B % 4, F = Math.floor((B + 8) / 25), G = Math.floor((B - F + 1) / 3);
+  const H = (19 * A + B - D - G + 15) % 30, I = Math.floor(C / 4), K = C % 4, L = (32 + 2 * E + 2 * I - H - K) % 7, M = Math.floor((A + 11 * H + 22 * L) / 451);
+  const mes = Math.floor((H + L - 7 * M + 114) / 31), dia = ((H + L - 7 * M + 114) % 31) + 1;
+  const pascoa = `${a}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+  const fixos = ['01-01', '01-25', '04-21', '05-01', '07-09', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25', '12-31'].map(x => `${a}-${x}`);
+  const moveis = [-48, -47, -2, 60].map(n => somaDias(pascoa, n));   // carnaval (seg e ter), sexta-feira santa, Corpus Christi
+  return (_feriados[a] = new Set([...fixos, ...moveis]));
+}
+const ehDiaUtil = s => { const w = parseISO(s).getDay(); return w !== 0 && w !== 6 && !feriadosDoAno(Number(s.slice(0, 4))).has(s); };
+const proxUtil = s => { while (!ehDiaUtil(s)) s = somaDias(s, 1); return s; };
+// recebimento por boleto: o cliente paga no vencimento (fim de semana ou feriado: no próximo dia útil)
+// e o dinheiro entra na conta no dia útil seguinte (D+1)
+const dataCredito = venc => proxUtil(somaDias(proxUtil(venc), 1));
+// títulos a receber que não são boleto (TED, cartão…: o sincronizador manda a lista): entram no próprio vencimento
+const semBoleto = () => (est.recSemBoleto || []).filter(t => est.empresas.includes(t.empresa));
+const ehSemBoleto = t => !!t.titulo && (est.recSemBoletoSet || new Set()).has(t.empresa + '|' + t.titulo + '|' + t.parcela);
+const dataEntrada = t => ehSemBoleto(t) ? t.vencimento : dataCredito(t.vencimento);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const FAIXAS = { 1: '1 a 30 dias', 2: '31 a 60 dias', 3: '61 a 90 dias', 4: '91 a 180 dias', 5: 'Mais de 180 dias' };
@@ -584,6 +606,8 @@ async function carregarConfig() {
   est.nomesBancos = c.nomes_bancos || {};
   est.contas = c.contas || est.contas;
   est.ptax = c.ptax || null;
+  est.recSemBoleto = (c.receber_sem_boleto && c.receber_sem_boleto.titulos) || [];
+  est.recSemBoletoSet = new Set(est.recSemBoleto.map(t => t.empresa + '|' + t.titulo + '|' + t.parcela));
   est.syncInfo = c.sincronizador || null;
   const { data: par } = await sb.from('parametros').select('chave,valor');
   const cam = (par || []).find(p => p.chave === 'cambio');
@@ -746,10 +770,10 @@ async function lerProj() {
   const ultimo = new Map();   // último saldo de cada banco (até hoje)
   for (const r of saldos) if (bancoSelecionado(r.empresa, r.banco)) ultimo.set(r.empresa + '-' + r.banco, Number(r.saldo));
   const contasProj = (est.contas.projecao || []).map(Number);
-  const junta = lista => {
+  const junta = (lista, data = r => r.vencimento) => {
     const m = new Map();
     for (const r of lista) {
-      const k = r.vencimento < hoje ? null : r.vencimento;
+      const dt = data(r), k = dt < hoje ? null : dt;
       const x = m.get(k) || [k, 0, 0]; x[1] += r.qtd_aberto; x[2] += Number(r.aberto); m.set(k, x);
     }
     return [...m.values()];
@@ -757,7 +781,9 @@ async function lerProj() {
   return {
     atualizadoEm: new Date().toISOString(), hoje, ate,
     saldoHoje: [...ultimo.values()].reduce((s, v) => s + v, 0),
-    receber: junta(tits.filter(r => r.tipo === 'R')),
+    receber: junta([...tits.filter(r => r.tipo === 'R').map(r => ({ ...r, vencimento: dataCredito(r.vencimento) })),   // boleto: entra em D+1 útil
+      ...semBoleto().filter(t => t.vencimento <= ate).flatMap(t => [   // não é boleto: tira do D+1 e põe no vencimento
+        { vencimento: dataCredito(t.vencimento), qtd_aberto: -1, aberto: -t.aberto }, { vencimento: t.vencimento, qtd_aberto: 1, aberto: t.aberto }])]),
     pagar: junta(tits.filter(r => r.tipo === 'P' && (!contasProj.length || contasProj.includes(Number(r.conta))))),
   };
 }
@@ -1057,7 +1083,7 @@ const kpi = (rot, val, det = '', cls = '') =>
 // fluxo projetado: saldo de hoje + recebimentos − pagamentos em aberto, dia a dia (até 12 meses)
 function fluxoProjetado(saldo0, ab, hoje) {
   const net = new Map();
-  for (const t of ab.R) if (t.vencimento >= hoje) net.set(t.vencimento, (net.get(t.vencimento) || 0) + t.aberto);
+  for (const t of ab.R) { const dc = dataEntrada(t); if (dc >= hoje) net.set(dc, (net.get(dc) || 0) + t.aberto); }   // boleto: D+1 útil
   for (const t of ab.P) if (t.vencimento >= hoje) net.set(t.vencimento, (net.get(t.vencimento) || 0) - t.aberto);
   let sd = saldo0, des = null; const serie = [];
   for (let i = 0; i <= 365; i++) {
@@ -1083,7 +1109,7 @@ function htmlGeral(c) {
   // PRÓXIMOS 30 DIAS — fixo
   const ate = somaDias(hoje, 30);
   const fut = l => somaAb(l.filter(t => t.vencimento >= hoje && t.vencimento <= ate));
-  const fR = ab ? fut(ab.R) : 0, fP = ab ? fut(ab.P) : 0;
+  const fR = ab ? somaAb(ab.R.filter(t => { const dc = dataEntrada(t); return dc >= hoje && dc <= ate; })) : 0, fP = ab ? fut(ab.P) : 0;
   const fx = est._fluxo = ab && shC !== null ? fluxoProjetado(shC, ab, hoje) : null;
   const des = fx && fx.des, des30 = des && des.data <= ate;
   // RESULTADO — DRE, mesmo período da aba DRE
@@ -2090,7 +2116,7 @@ function renderProj(el) {
   ${est.inclVencidos ? '' : `<div class="info">Fora da projeção (já vencidos e em aberto): <b>${R0(p.vencRec)}</b> a receber (${inteiro.format(p.vencRecQtd)} títulos) e <b>${R0(p.vencPag)}</b> a pagar (${inteiro.format(p.vencPagQtd)} lançamentos, incluindo importações atrasadas).</div>`}
   <div class="kpis">
     ${kpi('Saldo em bancos hoje', R0(d.saldoHoje), est.bancosSel ? 'bancos selecionados' : 'todos os bancos', d.saldoHoje < 0 ? 'neg' : '')}
-    ${kpi('Entradas previstas', R0(p.ent), 'contas a receber em aberto')}
+    ${kpi('Entradas previstas', R0(p.ent), 'contas a receber em aberto · boleto em D+1 útil')}
     ${kpi('Saídas previstas', R0(p.sai - p.imp), 'contas a pagar em aberto')}
     ${temArea('importacoes') ? kpi('Importações previstas', R0(p.imp), p.imps.length ? `${p.imps.length} pagamento(s) do módulo Importações` : 'nenhuma marcada "No fluxo"') : ''}
     ${kpi(`Saldo projetado em ${ddmmaa(fim.dt)}`, R0(fim.saldo), '', fim.saldo < 0 ? 'neg' : '')}
@@ -2100,12 +2126,12 @@ function renderProj(el) {
   <div class="grade">
     <div class="card cheio">
       <h2>Saldo projetado</h2>
-      <div class="nota">Saldo de hoje + a receber − a pagar − importações, pela data de vencimento</div>
+      <div class="nota">Saldo de hoje + a receber − a pagar − importações. Boletos pela data em que entram na conta (dia útil seguinte ao pagamento); demais recebimentos e pagamentos pelo vencimento</div>
       <div class="grafico" id="gProj"></div>
     </div>
     <div class="card cheio">
       <h2>Entradas × saídas previstas</h2>
-      <div class="nota">${semanal ? 'Por semana' : 'Por dia'} de vencimento</div>
+      <div class="nota">${semanal ? 'Por semana' : 'Por dia'} · boletos pela data de crédito (D+1 útil)</div>
       <div class="legenda"><span><i style="background:var(--s1)"></i>Entradas</span><span><i style="background:var(--s2)"></i>Saídas</span>${p.imp ? '<span><i style="background:#8a5cd1"></i>Importações</span>' : ''}</div>
       <div class="grafico" id="gProjBar"></div>
     </div>
@@ -2141,7 +2167,7 @@ function renderProj(el) {
     </div>
     <div class="card cheio">
       <h2>Dia a dia · próximos 30 dias</h2>
-      <div class="nota">Pela data de vencimento${est.inclVencidos ? ' · o 1º dia inclui os títulos já vencidos' : ''}</div>
+      <div class="nota">Boleto pago no vencimento entra no dia útil seguinte; vencimento no fim de semana ou feriado é pago no dia útil seguinte e entra no outro. TED e outras formas entram no vencimento${est.inclVencidos ? ' · o 1º dia inclui os títulos já vencidos' : ''}</div>
       <div class="tabela-wrap"><table>
         <thead><tr><th>Dia</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Saldo no fim do dia</th></tr></thead>
         <tbody>${p.dias.slice(0, 30).map(x => { const dw = parseISO(x.dt).getDay(), fds = dw === 0 || dw === 6, res = x.ent - x.sai;

@@ -222,6 +222,12 @@ td.cen-sel, th.cen-sel { background: color-mix(in srgb, var(--acento, #8a5cd1) 9
 .tabela-wrap.rolagem { max-height: calc(100vh - 110px); overflow: auto; }
 .rolagem thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: inset 0 -1px 0 var(--line); }
 .rolagem tfoot td { position: sticky; bottom: 0; z-index: 1; background: var(--surface); box-shadow: inset 0 1px 0 var(--line); }
+.card.lembrete { border-left: 3px solid #e5a629; }
+.card.lembrete textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; resize: vertical; min-height: 54px; }
+.card.lembrete textarea:disabled { background: transparent; border-style: dashed; }
+.lem-ico { cursor: help; font-size: 12px; }
+.avisos-vinc li { margin: 3px 0; }
+.avisos-vinc a { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -402,6 +408,154 @@ function proximoCheckpoint(p) {
   return null;
 }
 
+// ======================= vínculos: título do ERP, PVI/RFI e processos repetidos =======================
+// título do ERP de um pedido de importação = '200' + pedido (contas 20.02.xx)
+const pedNum = p => String((p && p.pedido) || '').replace(/\D/g, '');
+const chaveErp = p => p.empresa + '|' + pedNum(p);
+// processos da mesma empresa com o mesmo pedido: usam o mesmo título no ERP (contam juntos no comparativo)
+const mesmoTitulo = p => pedNum(p) ? est.processos.filter(x => x.empresa === p.empresa && pedNum(x) === pedNum(p)).sort((a, b) => a.id - b.id) : [p];
+// pedido repetido fora de um embarque conjunto: provável processo em duplicidade
+const repetidos = p => { const g = mesmoTitulo(p); return g.length > 1 && !(p.embarque && g.every(x => x.embarque === p.embarque)) ? g.filter(x => x.id !== p.id) : []; };
+const temLembrete = p => !!String(p.observacao || '').trim();
+const iconeLembrete = p => temLembrete(p) ? ` <span class="lem-ico" title="${esc(p.observacao)}">📝</span>` : '';
+
+// Smarthub: PVI = estimado, RFI = realizado (o cálculo vem do smarthub-pvi.js)
+const _relCache = new WeakMap();
+const calcRel = d => { if (!d || !window.SmarthubPVI) return null; let r = _relCache.get(d); if (!r) { r = window.SmarthubPVI.calcular(d); _relCache.set(d, r); } return r; };
+const fatorEst = p => { const r = calcRel(p.pvi); return r && r.fator != null ? r.fator : (p.fator_estimado != null ? Number(p.fator_estimado) : null); };
+const fatorReal = (p, r) => { const x = calcRel(p.rfi); if (x && x.fator != null) return x.fator; r = r || resumo(p); return r.tipoFator && r.tipoFator !== 'estimado' ? r.fator : null; };
+
+// o que o PVI / RFI muda no processo (o documento é mais completo: ele manda; só grava o que mudou)
+function camposDoRelatorio(p, tipo, d) {
+  if (!d || !window.SmarthubPVI) return {};
+  const N = window.SmarthubPVI.num, rfi = tipo === 'rfi', reg = {};
+  const tx = v => String(v ?? '').trim();
+  const poe = (k, v) => { if (v == null || v === '') return; if (typeof v === 'number' ? Math.abs(nz(p[k]) - v) > 0.0049 || p[k] == null : String(p[k] ?? '') !== String(v)) reg[k] = v; };
+  // dados da carga: o RFI manda; o PVI só manda enquanto não há RFI
+  const manda = rfi || !p.rfi;
+  if (manda) {
+    if (N(d.fob_usd)) poe('fob_usd', Math.round(N(d.fob_usd) * 100) / 100);
+    if (N(d.frete_usd)) poe('frete_usd', Math.round(N(d.frete_usd) * 10000) / 10000);
+    poe('bl', tx(d.bl));
+    // DUIMP só quando é real (RFI, ou PVI com a DUIMP marcada "realizado"): a data da DUIMP muda a etapa do processo
+    if (rfi || d.ok_duimp) {
+      poe('di', tx(d.duimp)); poe('data_di', tx(d.data_duimp));
+      if (N(d.tx_duimp)) poe('cambio_di', Math.round(N(d.tx_duimp) * 1e6) / 1e6);
+    }
+    const com = (d.servicos || []).find(x => x.k === 'comissao' || /comiss/i.test(x.nome || ''));
+    if (com && N(com.valor)) poe('comissao_valor', Math.round(N(com.valor) * 100) / 100);
+  }
+  // só completa o que está vazio no processo (evita trocar "GUARULHOS" por "Guarulhos")
+  for (const [k, v] of [['porto_origem', tx(d.origem)], ['porto_destino', tx(d.destino)], ['tipo_container', tx(d.equipamento)]]) if (v && !tx(p[k])) reg[k] = v;
+  if (rfi) { poe('cp_embarque_ef', tx(d.etd)); poe('cp_chegada_ef', tx(d.eta)); }
+  else {
+    poe('cp_embarque_prev', tx(d.etd)); poe('cp_chegada_prev', tx(d.eta)); poe('previsao_chegada', tx(d.eta));
+    const r = window.SmarthubPVI.calcular(d); if (r.fator) poe('fator_estimado', Math.round(r.fator * 1e6) / 1e6);
+  }
+  if (!p.cliente_id) { const c = clienteDe(p); if (c) reg.cliente_id = c.id; }
+  return reg;
+}
+const NOMES_CAMPO = { fob_usd: 'FOB', frete_usd: 'frete', bl: 'BL', di: 'DUIMP', data_di: 'data da DUIMP', cambio_di: 'câmbio da DUIMP', comissao_valor: 'comissão',
+  porto_origem: 'origem', porto_destino: 'destino', tipo_container: 'equipamento', cp_embarque_ef: 'embarque', cp_chegada_ef: 'chegada', cp_embarque_prev: 'embarque previsto',
+  cp_chegada_prev: 'chegada prevista', previsao_chegada: 'chegada prevista', fator_estimado: 'fator estimado', cliente_id: 'cadastro do cliente' };
+// processo da Smarthub com dado diferente do PVI/RFI: o que falta alinhar
+function difRelatorio(p) {
+  if (!temClientes(p.empresa)) return {};
+  return { ...(p.pvi ? camposDoRelatorio(p, 'pvi', p.pvi) : {}), ...(p.rfi ? camposDoRelatorio(p, 'rfi', p.rfi) : {}) };
+}
+
+// ---- títulos do ERP (pagos e em aberto) de cada pedido: lidos sob demanda e guardados por 5 minutos
+async function carregarErp(procs) {
+  if (Date.now() - (est.erpEm || 0) > 5 * 60e3) { est.erp = {}; est.erpEm = Date.now(); }
+  const alvo = [...new Map(procs.filter(p => temFluxo(p.empresa) && pedNum(p)).map(p => [chaveErp(p), p])).values()].filter(p => !est.erp[chaveErp(p)]);
+  if (!alvo.length) return false;
+  if (est.demo) {
+    for (const p of alvo) est.erp[chaveErp(p)] = { linhas: ((window.IMP_DEMO && window.IMP_DEMO.titulosErp) || []).filter(x => x.empresa === p.empresa && x.titulo === '200' + pedNum(p)).map(x => ({ ...x, valor: Number(x.valor) })) };
+    return true;
+  }
+  if (!podeEditar()) return false;
+  for (const p of alvo) est.erp[chaveErp(p)] = { carregando: true, linhas: [] };
+  await Promise.all(alvo.map(async p => {
+    try {
+      const { data, error } = await sb.rpc('imp_titulos_pedido', { p_empresa: p.empresa, p_pedido: pedNum(p) });
+      est.erp[chaveErp(p)] = error ? { erro: error.message, linhas: [] } : { linhas: (data || []).map(x => ({ ...x, valor: Number(x.valor) })) };
+    } catch (e) { est.erp[chaveErp(p)] = { erro: e.message, linhas: [] }; }
+  }));
+  return true;
+}
+const erpDe = p => est.erp && est.erp[chaveErp(p)];
+
+// ---- Estimado × pago (ERP) × a pagar, por título do ERP (processos com o mesmo pedido contam juntos)
+// câmbio = conta 20.02.12 · frete nacional = 20.02.05 · numerário = as demais 20.02 (impostos, despachante, armazenagem…)
+const CAT_ERP = [
+  { k: 'cambio', nome: 'Câmbio (mercadoria)', conta: c => c === '20.02.12' },
+  { k: 'num', nome: 'Numerário (impostos e despesas)', conta: c => c !== '20.02.12' && c !== '20.02.05' },
+  { k: 'frete', nome: 'Frete nacional', conta: c => c === '20.02.05' },
+];
+function comparativo(p) {
+  const g = mesmoTitulo(p), erp = erpDe(p), linhas = (erp && erp.linhas) || [];
+  const estDe = x => (x.estimativa && x.estimativa.resultado) || null;
+  const temEst = g.some(estDe);
+  const e = { cambio: 0, num: 0, frete: 0 };
+  for (const x of g) { const r = estDe(x); if (r) { e.cambio += nz(r.cambio_brl); e.frete += nz(r.frete_nacional); e.num += nz(r.numerario) - nz(r.frete_nacional); } }
+  // o que o processo ainda tem em aberto e o ERP não tem (câmbio a fechar; numerário previsto antes do título existir)
+  let camAb = 0, numAb = 0, semTaxa = false, camPagoMod = 0; const camPagoPor = {};
+  for (const x of g) for (const c of pagamentosDe(x)) {
+    if (ehCambio(c)) { if (c.pago) { camPagoMod += nz(c.valor_brl); camPagoPor[x.id] = (camPagoPor[x.id] || 0) + nz(c.valor_brl); } else { const t = taxaAberta(x, c); if (t) camAb += nz(c.valor_usd) * t; else semTaxa = true; } }
+    else if (!c.pago && !String(c.observacao || '').startsWith(OBS_ERP)) numAb += nz(c.valor_previsto_brl);
+  }
+  const soma = (l, f) => l.filter(f).reduce((s, x) => s + nz(x.valor), 0);
+  const rows = CAT_ERP.map(cat => {
+    const ls = linhas.filter(l => cat.conta(l.conta));
+    return { ...cat, est: temEst ? e[cat.k] : null, pago: soma(ls, l => l.pago), abErp: soma(ls, l => !l.pago), temErp: ls.length > 0, prev: 0 };
+  });
+  const [rc, rn, rf] = rows;
+  // câmbio: o ERP só recebe o título quando fecha; o que falta vem das parcelas em aberto do processo
+  // (se o ERP também tiver câmbio em aberto, vale o maior, para não contar duas vezes)
+  rc.prev = camAb; rc.aPagar = Math.max(rc.abErp, camAb);
+  // numerário previsto no processo só conta enquanto o ERP ainda não tem título de numerário / frete
+  if (!rn.temErp && !rf.temErp && numAb) { const pf = Math.min(numAb, nz(rf.est)); rf.prev = pf; rn.prev = numAb - pf; }
+  else if (!rn.temErp && numAb) rn.prev = numAb;
+  for (const r of [rn, rf]) r.aPagar = r.abErp + r.prev;
+  const tot = { nome: 'Total', est: temEst ? rows.reduce((s, r) => s + r.est, 0) : null, pago: rows.reduce((s, r) => s + r.pago, 0), aPagar: rows.reduce((s, r) => s + r.aPagar, 0) };
+  const avisos = [];
+  if (erp && !erp.carregando && !erp.erro && Math.abs(camPagoMod - rc.pago) > 1)
+    avisos.push(`Câmbio pago: ${R(rc.pago)} no ERP × ${R(camPagoMod)} nas parcelas pagas ${Object.keys(camPagoPor).length > 1
+      ? 'dos processos (' + Object.entries(camPagoPor).map(([id, v]) => `nº ${id}: ${R(v)}`).join(' + ') + ')' : 'do processo'}.`);
+  if (semTaxa) avisos.push('Há parcela de câmbio em aberto sem taxa de referência (fica fora do "a pagar").');
+  const rep = repetidos(p);
+  if (rep.length) avisos.push(`O pedido ${esc(p.pedido)} também está em ${rep.map(x => `<a href="#" data-irp="${x.id}">${esc(nomeProc(x))} (nº ${x.id})</a>`).join(', ')}: os valores do ERP são do pedido inteiro.`);
+  return { g, erp, rows, tot, temEst, avisos };
+}
+function htmlComparativo(p, compacto) {
+  if (!temFluxo(p.empresa)) return '';
+  const tit = `<div class="topo"><h2>Estimado × pago (ERP) × a pagar</h2><span class="nota">${pedNum(p) ? `título ${'200' + pedNum(p)} no ERP (contas 20.02)` : ''}</span></div>`;
+  if (!pedNum(p)) return `<div class="card" id="cardErp">${tit}<div class="nota verm">Processo sem número de pedido: não dá para achar os pagamentos no ERP (título 200 + pedido). Informe o pedido em "Editar dados".</div></div>`;
+  const erp = erpDe(p);
+  if (!erp || erp.carregando) return `<div class="card" id="cardErp">${tit}<div class="nota">Buscando os títulos no ERP…</div></div>`;
+  if (erp.erro) return `<div class="card" id="cardErp">${tit}<div class="nota verm">Não consegui buscar no ERP: ${esc(erp.erro)}</div></div>`;
+  const c = comparativo(p);
+  const dif = r => r.est == null ? null : r.pago + r.aPagar - r.est;
+  const cel = v => v == null ? '—' : F2.format(v);
+  const celDif = v => v == null ? '<td class="n">—</td>' : `<td class="n ${Math.abs(v) < 0.005 ? '' : v > 0 ? 'dif-pos' : 'dif-neg'}">${Math.abs(v) < 0.005 ? '0,00' : (v > 0 ? '+' : '') + F2.format(v)}</td>`;
+  return `<div class="card" id="cardErp">${tit}
+    ${c.g.length > 1 ? `<div class="nota" style="margin-bottom:6px">Pedido usado por ${c.g.length} processos: ${c.g.map(x => esc(nomeProc(x))).join(' + ')}. Estimado e ERP somam os ${c.g.length}.</div>` : ''}
+    <div class="tabela-wrap"><table>
+      <thead><tr><th></th><th class="n">Estimado</th><th class="n">Pago (ERP)</th><th class="n">A pagar</th><th class="n">Pago + a pagar</th><th class="n">Diferença</th></tr></thead>
+      <tbody>${c.rows.map(r => `<tr><td>${r.nome}${r.prev ? `<div class="nota">${r.k === 'cambio' ? `${R(r.prev)} das parcelas em aberto (taxa ref.)` : `${R(r.prev)} previsto no processo, ainda sem título no ERP${r.abErp ? ` + ${R(r.abErp)} em aberto no ERP` : ''}`}</div>` : ''}</td>
+        <td class="n">${cel(r.est)}</td><td class="n">${cel(r.pago)}</td><td class="n">${cel(r.aPagar)}</td><td class="n">${cel(r.pago + r.aPagar)}</td>${celDif(dif(r))}</tr>`).join('')}</tbody>
+      <tfoot><tr><td>Total</td><td class="n">${cel(c.tot.est)}</td><td class="n">${cel(c.tot.pago)}</td><td class="n">${cel(c.tot.aPagar)}</td><td class="n">${cel(c.tot.pago + c.tot.aPagar)}</td>${celDif(dif(c.tot))}</tr></tfoot>
+    </table></div>
+    ${!c.temEst ? '<div class="nota" style="margin-top:6px">Sem estimativa: faça a estimativa na calculadora para comparar.</div>' : ''}
+    ${c.avisos.length ? `<div class="rel-avisos" style="margin-top:8px">${c.avisos.map(a => `<div>• ${a}</div>`).join('')}</div>` : ''}
+    ${!compacto && c.erp.linhas.length ? `<details style="margin-top:8px"><summary class="nota" style="cursor:pointer">Títulos do ERP (${c.erp.linhas.length})</summary>
+      <div class="tabela-wrap"><table><thead><tr><th>Parcela</th><th>Favorecido</th><th>Conta</th><th>Vencimento</th><th class="n">Valor</th><th>Situação</th></tr></thead><tbody>
+      ${c.erp.linhas.map(l => `<tr><td>${esc(l.titulo)}/${esc(l.parcela)}</td><td>${esc(l.nome || '')}</td><td>${esc(l.conta)} <span class="nota">${CONTA_ERP[l.conta] || ''}</span></td><td class="d">${dm(l.vencimento)}</td>
+        <td class="n">${F2.format(l.valor)}</td><td>${l.pago ? `<span class="verde">pago ${dm(l.dt_pagamento)}</span>` : '<span class="nota">em aberto</span>'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    <div class="nota" style="margin-top:6px">Pago = baixado no ERP. A pagar = em aberto no ERP + câmbio ainda não fechado (US$ × taxa ref.) + numerário previsto que ainda não virou título. Diferença positiva = acima do estimado.</div>
+  </div>`;
+}
+
 const fornDe = p => (((est.porBase || {})[baseDe(p.empresa)] || {}).forn || {})[p.fornecedor] || {};
 const paisDe = p => fornDe(p).pais || '';
 const podeEditar = () => !!est.perfil && (est.perfil.admin || (est.perfil.editor && (est.perfil.areas || []).includes('importacoes')));
@@ -527,6 +681,7 @@ function renderGeral(el) {
   const lFec = ordenar('gFec', aFechar, colsFec, { col: 'di', dir: 'asc' });
 
   el.innerHTML = `${filtroEmpresa()}
+  ${cardAvisosVinculo(procs)}
   <div class="kpis">
     ${kpi('Processos em aberto', F0.format(abertos.length), `${caminho.length} a caminho · ${aFechar.length} nacionalizados`)}
     ${kpi('Câmbio a pagar', U0(totUSD), `≈ ${R0(camb.reduce((s, x) => s + nz(x.brl), 0))} pela taxa da DUIMP / prevista`)}
@@ -543,7 +698,7 @@ function renderGeral(el) {
         <td class="d ${c.data_prevista && c.data_prevista < hoje ? 'verm' : ''}"><span class="${ed ? 'data-clic' : ''}" ${ed ? `data-dparc="${c.id}" title="Alterar a data prevista"` : ''}>${c.data_prevista ? dm(c.data_prevista) : '<span class="tag aviso">sem data</span>'}</span></td>
         <td>${esc(c.tipo || 'Câmbio')}</td>
         ${cli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}
-        <td>${esc(p.fornecedor)}${c.observacao ? `<div class="nota">${esc(c.observacao)}</div>` : ''}</td><td>${EMPRESAS[p.empresa] || p.empresa}</td><td>${esc(p.pedido || '—')}</td>
+        <td>${esc(p.fornecedor)}${iconeLembrete(p)}${c.observacao ? `<div class="nota">${esc(c.observacao)}</div>` : ''}</td><td>${EMPRESAS[p.empresa] || p.empresa}</td><td>${esc(p.pedido || '—')}</td>
         <td><span class="tag ${etapa(p).cls}">${etapa(p).nome}</span></td>
         <td class="n">${ehCambio(c) ? F2.format(nz(c.valor_usd)) : '—'}</td><td class="n">${TX(taxa)}</td><td class="n">${brl ? F2.format(brl) : '—'}</td>
         <td>${chkFluxo(c, ed)}</td></tr>`).join('')
@@ -551,13 +706,14 @@ function renderGeral(el) {
       ${parcelas.length ? `<tfoot><tr><td colspan="${cli ? 7 : 6}">Total${semData.length ? ` <span class="nota">(${semData.length} sem data prevista)</span>` : ''}</td><td class="n">${F2.format(totUSD)}</td><td></td><td class="n">${F2.format(totBRL)}</td><td></td></tr></tfoot>` : ''}
     </table></div>
   </div>
+  ${cardComparativoGeral(abertos)}
   <div class="grade2">
     <div class="card">
       <div class="topo"><h2>A caminho</h2><span class="nota">próximo checkpoint de cada processo</span></div>
       <div class="tabela-wrap"><table>
         <thead>${cabecalho('gCam', colsCam, { col: 'cheg', dir: 'asc' })}</thead>
         <tbody>${lCam.length ? lCam.map(({ p, prox, cheg, e }) => `<tr class="clic" data-p="${p.id}">
-          ${cli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)} <span class="nota">${esc(paisDe(p))}</span></td><td>${esc(p.pedido || '—')}</td>
+          ${cli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)} <span class="nota">${esc(paisDe(p))}</span>${iconeLembrete(p)}</td><td>${esc(p.pedido || '—')}</td>
           <td><span class="tag ${e.cls}">${e.nome}</span></td>
           <td>${prox ? `<span class="${ed ? 'data-clic' : ''}" ${ed ? `data-cp="${p.id}" title="Atualizar checkpoints"` : ''}>${esc(prox.nome)} <span class="${prox.atraso ? 'verm' : 'nota'}">${prox.prev ? dm(prox.prev) : 'sem data'}${prox.atraso ? ' · atrasado' : ''}</span></span>` : '—'}</td>
           <td class="d"><span class="${ed ? 'data-clic' : ''}" ${ed ? `data-cp="${p.id}" title="Atualizar checkpoints"` : ''}>${cheg ? dm(cheg) : (ed ? '<span class="nota">informar</span>' : '—')}</span></td></tr>`).join('') : '<tr><td colspan="5" class="vazio">Nada a caminho.</td></tr>'}</tbody>
@@ -568,7 +724,7 @@ function renderGeral(el) {
       <div class="tabela-wrap"><table>
         <thead>${cabecalho('gFec', colsFec, { col: 'di', dir: 'asc' })}</thead>
         <tbody>${lFec.length ? lFec.map(({ p, r }) => `<tr class="clic" data-p="${p.id}">
-          ${cli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)}</td><td>${esc(p.pedido || '—')}</td><td class="d"><span class="${ed ? 'data-clic' : ''}" ${ed ? `data-cp="${p.id}" title="Atualizar checkpoints"` : ''}>${dm(p.data_di)}</span></td>
+          ${cli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)}${iconeLembrete(p)}</td><td>${esc(p.pedido || '—')}</td><td class="d"><span class="${ed ? 'data-clic' : ''}" ${ed ? `data-cp="${p.id}" title="Atualizar checkpoints"` : ''}>${dm(p.data_di)}</span></td>
           <td class="n">${r.abertoUSD ? U(r.abertoUSD) : '<span class="verde">quitado</span>'}</td><td class="n">${FT(r.fator)}</td></tr>`).join('')
           : '<tr><td colspan="5" class="vazio">Nenhum.</td></tr>'}</tbody>
       </table></div>
@@ -582,6 +738,17 @@ function renderGeral(el) {
   ligarFiltroEmpresa(el);
   ligarOrdenacao(el);
   ligarFluxo(el);
+  ligarAvisosVinculo(el, procs);
+  // títulos do ERP dos processos em aberto: em segundo plano; quando chegam, redesenha só os dois quadros
+  carregarErp(abertos).then(mudou => {
+    if (!mudou || est.sub !== 'geral' || est.abertoId) return;
+    const a = document.getElementById('cardCompGeral'); if (a) { a.outerHTML = cardComparativoGeral(abertos); ligarLinhas(document.getElementById('cardCompGeral')); }
+    const b = document.getElementById('cardAvisos'), nb = cardAvisosVinculo(procs);
+    if (b) b.outerHTML = nb || '<div id="cardAvisos"></div>'; else if (nb) document.querySelector('#conteudo .kpis').insertAdjacentHTML('beforebegin', nb);
+    ligarAvisosVinculo(document.getElementById('conteudo'), procs);
+  });
+  const ligarLinhas = raiz => raiz && raiz.querySelectorAll('tr[data-p]').forEach(tr => tr.onclick = () => abrirProcesso(Number(tr.dataset.p)));
+  ligarLinhas(document.getElementById('cardCompGeral'));
   el.querySelectorAll('tr[data-p]').forEach(tr => tr.onclick = ev => {
     if (ev.target.closest('label,input')) return;
     const cp = ev.target.closest('[data-cp]'), dp = ev.target.closest('[data-dparc]');
@@ -594,6 +761,77 @@ function renderGeral(el) {
     if (!await confirmar('Crédito utilizado', `Marcar o crédito de <b>${U(c.valor_usd)}</b> com ${esc(c.fornecedor)} como utilizado?`)) return;
     await gravar('imp_creditos', { utilizado: true }, c.id, c);
   });
+}
+
+// Estimado × pago (ERP) × a pagar de todos os processos em aberto (Feromax e Supply), um por título do ERP
+function cardComparativoGeral(abertos) {
+  const fl = abertos.filter(p => temFluxo(p.empresa));
+  if (!fl.length) return '';
+  const unidades = [...new Map(fl.map(p => [pedNum(p) ? chaveErp(p) : 'id' + p.id, p])).values()];
+  const carregando = unidades.some(p => pedNum(p) && (!erpDe(p) || erpDe(p).carregando));
+  const linhas = unidades.map(p => ({ p, c: pedNum(p) && erpDe(p) && !erpDe(p).carregando && !erpDe(p).erro ? comparativo(p) : null }))
+    .sort((a, b) => String(a.p.pedido || '').localeCompare(String(b.p.pedido || ''), 'pt-BR', { numeric: true }));
+  const soma = k => linhas.reduce((s, x) => s + (x.c && x.c.tot[k] != null ? x.c.tot[k] : 0), 0);
+  const cel = v => v == null ? '—' : F2.format(v);
+  const celDif = (c) => { if (!c || c.tot.est == null) return '<td class="n">—</td>'; const v = c.tot.pago + c.tot.aPagar - c.tot.est;
+    return `<td class="n ${Math.abs(v) < 0.005 ? '' : v > 0 ? 'dif-pos' : 'dif-neg'}">${(v > 0 ? '+' : '') + F2.format(v)}</td>`; };
+  const estTot = linhas.reduce((s, x) => s + (x.c && x.c.tot.est != null ? x.c.tot.est : 0), 0);
+  return `<div class="card" id="cardCompGeral">
+    <div class="topo"><h2>Estimado × pago (ERP) × a pagar</h2><span class="nota">processos em aberto · um por pedido (título 200 + pedido) · ${carregando ? 'buscando no ERP…' : 'clique para abrir'}</span></div>
+    <div class="tabela-wrap"><table>
+      <thead><tr><th>Pedido</th><th>Fornecedor</th><th>Empresa</th><th class="n">Estimado</th><th class="n">Pago (ERP)</th><th class="n">A pagar</th><th class="n">Pago + a pagar</th><th class="n">Diferença</th></tr></thead>
+      <tbody>${linhas.map(({ p, c }) => { const g = c ? c.g : mesmoTitulo(p); return `<tr class="clic" data-p="${p.id}">
+        <td>${esc(p.pedido || '—')}${c && c.avisos.length ? ` <span class="tag aviso" title="${esc(c.avisos.join(' ').replace(/<[^>]+>/g, ''))}">conferir</span>` : ''}</td>
+        <td>${g.map(x => esc(x.fornecedor)).join(' + ')}</td><td>${EMPRESAS[p.empresa] || p.empresa}</td>
+        ${!pedNum(p) ? '<td colspan="5" class="nota verm">sem pedido: não liga ao ERP</td>' : !c ? `<td colspan="5" class="nota">${erpDe(p) && erpDe(p).erro ? 'erro no ERP' : 'buscando…'}</td>` :
+          `<td class="n">${cel(c.tot.est)}</td><td class="n">${cel(c.tot.pago)}</td><td class="n">${cel(c.tot.aPagar)}</td><td class="n">${cel(c.tot.pago + c.tot.aPagar)}</td>${celDif(c)}`}</tr>`; }).join('')}</tbody>
+      <tfoot><tr><td colspan="3">Total</td><td class="n">${F2.format(estTot)}</td><td class="n">${F2.format(soma('pago'))}</td><td class="n">${F2.format(soma('aPagar'))}</td><td class="n">${F2.format(soma('pago') + soma('aPagar'))}</td><td></td></tr></tfoot>
+    </table></div>
+    <div class="nota" style="margin-top:6px">Pago = baixado no ERP. A pagar = em aberto no ERP + câmbio ainda não fechado (US$ × taxa ref.) + numerário previsto sem título. Diferença positiva = acima do estimado (ou estimativa que falta atualizar).</div>
+  </div>`;
+}
+
+// o que não está ligando: pedido repetido, processo sem pedido, câmbio pago diferente do ERP, PVI/RFI diferente do processo, cliente sem cadastro
+function avisosVinculo(procs) {
+  const ab = procs.filter(p => p.status === 'aberto'), av = [];
+  const vistos = new Set();
+  for (const p of ab) { const r = repetidos(p); if (r.length && !vistos.has(chaveErp(p))) { vistos.add(chaveErp(p));
+    av.push({ t: 'repetido', html: `Pedido <b>${esc(p.pedido)}</b> (${EMPRESAS[p.empresa]}) está em ${[p, ...r].length} processos fora de um embarque conjunto: ${[p, ...r].map(x => `<a href="#" data-irp="${x.id}">nº ${x.id} · ${esc(x.fornecedor)}</a>`).join(', ')}. Se for o mesmo pedido, junte num processo só (ou no mesmo embarque); o ERP conta uma vez.` }); } }
+  for (const p of ab.filter(x => temFluxo(x.empresa) && !pedNum(x)))
+    av.push({ t: 'sempedido', html: `<a href="#" data-irp="${p.id}">nº ${p.id} · ${esc(p.fornecedor)}</a> sem número de pedido: não acha os pagamentos no ERP.` });
+  const vc = new Set();
+  for (const p of ab.filter(x => temFluxo(x.empresa) && pedNum(x) && erpDe(x) && !erpDe(x).carregando && !erpDe(x).erro)) {
+    if (vc.has(chaveErp(p))) continue; vc.add(chaveErp(p));
+    const c = comparativo(p), a = c.avisos.find(x => x.startsWith('Câmbio pago'));
+    if (a) av.push({ t: 'cambio', html: `<a href="#" data-irp="${p.id}">Pedido ${esc(p.pedido)} · ${esc(c.g.map(x => x.fornecedor).join(' + '))}</a>: ${a}` });
+  }
+  const sh = procs.filter(p => temClientes(p.empresa));
+  const dif = sh.map(p => ({ p, d: difRelatorio(p) })).filter(x => Object.keys(x.d).length);
+  if (dif.length) av.push({ t: 'pvi', html: `${dif.length} processo(s) da Smarthub com dado diferente do PVI/RFI: ${dif.map(({ p, d }) => `<a href="#" data-irp="${p.id}" title="${esc([...new Set(Object.keys(d).map(k => NOMES_CAMPO[k] || k))].join(', '))}">${esc(p.cliente || '')} nº ${p.id}</a>`).join(', ')}.`, alinhar: dif });
+  const semCad = sh.filter(p => p.cliente && !clienteDe(p));
+  if (semCad.length) av.push({ t: 'cliente', html: `Cliente sem cadastro (não sai no PVI/RFI nem no portal): ${[...new Set(semCad.map(p => p.cliente))].map(esc).join(', ')}. Cadastre na aba Clientes.` });
+  return av;
+}
+function cardAvisosVinculo(procs) {
+  const av = avisosVinculo(procs); if (!av.length) return '';
+  const pvi = av.find(x => x.alinhar);
+  return `<div class="card" id="cardAvisos" style="border-left:3px solid var(--warn)">
+    <div class="topo"><h2>Conferir vínculos</h2><span class="nota">informação repetida ou que não está ligando</span>
+      ${pvi && podeEditar() ? `<span class="acoes"><button class="btn btn-mini" id="btnAlinhar">Atualizar ${pvi.alinhar.length} processo(s) pelo PVI/RFI</button></span>` : ''}</div>
+    <ul class="avisos-vinc" style="margin:0;padding-left:18px">${av.map(x => `<li>${x.html}</li>`).join('')}</ul>
+  </div>`;
+}
+function ligarAvisosVinculo(el, procs) {
+  el.querySelectorAll('#cardAvisos [data-irp]').forEach(a => a.onclick = ev => { ev.preventDefault(); abrirProcesso(Number(a.dataset.irp)); });
+  const b = el.querySelector('#btnAlinhar'); if (!b) return;
+  b.onclick = async () => {
+    const pvi = avisosVinculo(procs).find(x => x.alinhar); if (!pvi) return;
+    const lista = pvi.alinhar.map(({ p, d }) => `• ${esc(p.cliente || '')} nº ${p.id}: ${esc([...new Set(Object.keys(d).map(k => NOMES_CAMPO[k] || k))].join(', '))}`).join('<br>');
+    if (!await confirmar('Atualizar pelo PVI/RFI', `O processo passa a ter os dados do RFI (ou do PVI, se ainda não tem RFI). Origem, destino e equipamento só são preenchidos se estiverem vazios.<br><br>${lista}`, 'Atualizar')) return;
+    b.disabled = true;
+    try { for (const { p, d } of pvi.alinhar) await gravar('imp_processos', { ...d }, p.id, p, true); await depoisDeGravar(); }
+    catch (e) { b.disabled = false; }
+  };
 }
 
 // comissão da assessoria: valor (quem digita) + situação paga / a receber e data (gestor)
@@ -640,7 +878,7 @@ function textoComissao(p) {
   if (p.comissao_paga) return 'paga' + (p.comissao_paga_em ? ' ' + dm(p.comissao_paga_em) : '') + (p.comissao_valor ? ' · ' + R(p.comissao_valor) : '');
   return p.comissao_valor ? 'a receber ' + R(p.comissao_valor) : '—';
 }
-const fatorEmb = p => { const r = resumo(p); return r.tipoFator && r.tipoFator !== 'estimado' && r.fator ? r.fator : (p.fator_planilha != null ? Number(p.fator_planilha) : null); };
+const fatorEmb = p => { const f = fatorReal(p); return f != null ? f : (p.fator_planilha != null ? Number(p.fator_planilha) : null); };
 
 function renderEmbarques(el) {
   const f = est.filtroEmb || (est.filtroEmb = { status: '', cliente: '', forn: '', agente: '', desp: '', pag: '', ativos: false });
@@ -703,7 +941,7 @@ function renderEmbarques(el) {
     <div class="tabela-wrap rolagem"><table class="tab-emb">
       <thead>${cabecalho('emb', cols, { col: 'id', dir: 'asc' })}</thead>
       <tbody>${linhas.length ? linhas.map(p => { const st = statusEmb(p), pg = pagCarga(p); return `<tr class="clic" data-p="${p.id}">
-        <td>${p.id}</td>${comCli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)}</td><td>${esc(EMPRESAS[p.empresa] || p.empresa)}</td>
+        <td>${p.id}${iconeLembrete(p)}</td>${comCli ? `<td><b>${esc(p.cliente || '—')}</b></td>` : ''}<td>${esc(p.fornecedor)}</td><td>${esc(EMPRESAS[p.empresa] || p.empresa)}</td>
         <td>${esc(p.mercadoria || '—')}</td><td>${esc(p.tipo_container || p.modal || '—')}</td><td class="mono">${esc(p.bl || '—')}</td>
         <td>${esc(p.logistica || '—')}</td><td class="mono">${esc(p.agente_ref || '—')}</td>
         <td><span class="tag ${st.cls}">${st.nome}</span></td>
@@ -778,7 +1016,7 @@ function renderProcessos(el) {
   const b = f.busca.trim().toLowerCase();
   const lista = est.processos.filter(p => emps.includes(p.empresa)
     && (!f.status || p.status === f.status) && (!f.pais || paisDe(p) === f.pais)
-    && (!b || [p.fornecedor, p.pedido, p.mercadoria, p.processo, p.di, p.embarque, p.cliente, p.bl, p.agente_ref, p.despachante_ref].some(x => String(x || '').toLowerCase().includes(b))))
+    && (!b || [p.fornecedor, p.pedido, p.mercadoria, p.processo, p.di, p.embarque, p.cliente, p.bl, p.agente_ref, p.despachante_ref, p.observacao].some(x => String(x || '').toLowerCase().includes(b))))
     .sort((a, b) => (b.data_pedido || '') < (a.data_pedido || '') ? -1 : (b.data_pedido || '') > (a.data_pedido || '') ? 1 : b.id - a.id);
   const comCli = comClientes();
   const colsP = [
@@ -793,12 +1031,12 @@ function renderProcessos(el) {
     { id: 'cheg', nome: 'Chegada', v: x => x.p.cp_chegada_ef || x.p.cp_chegada_prev || x.p.previsao_chegada },
     { id: 'fob', nome: 'FOB US$', cls: 'n', v: x => x.r.fob || null },
     { id: 'ab', nome: 'Câmbio aberto US$', cls: 'n', v: x => x.r.abertoUSD || null },
-    { id: 'fest', nome: 'Fator est.', cls: 'n', v: x => x.p.fator_estimado != null ? Number(x.p.fator_estimado) : null },
-    { id: 'fat', nome: 'Fator', cls: 'n', v: x => x.r.tipoFator === 'estimado' ? null : x.r.fator },
+    { id: 'fest', nome: 'Fator est.', cls: 'n', v: x => fatorEst(x.p) },
+    { id: 'fat', nome: 'Fator', cls: 'n', v: x => fatorReal(x.p, x.r) },
     { id: 'conc', nome: '' },
   ];
   const linhas = ordenar('proc', lista.map(p => ({ p, r: resumo(p), e: etapa(p) })), colsP, { col: 'dped', dir: 'desc' });
-  const comFator = linhas.filter(x => x.r.fator && x.r.tipoFator !== 'estimado');
+  const comFator = linhas.filter(x => !x.p.rfi && x.r.fator && x.r.tipoFator !== 'estimado');
   const fobTot = linhas.reduce((s, x) => s + x.r.fob, 0);
   const totTot = comFator.reduce((s, x) => s + x.r.total, 0);
   const fobComFator = comFator.reduce((s, x) => s + x.r.fob, 0);
@@ -808,7 +1046,7 @@ function renderProcessos(el) {
     ${[['aberto', 'Em aberto'], ['fechado', 'Fechados'], ['', 'Todos']].map(([v, n]) => `<button class="chip" data-st="${v}" aria-pressed="${f.status === v}">${n}</button>`).join('')}
     <div class="sep"></div>
     <select class="sel" id="fPais"><option value="">Todos os países</option>${paises.map(x => `<option ${x === f.pais ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
-    <input class="busca" id="fBusca" type="search" placeholder="Buscar cliente, fornecedor, pedido, mercadoria, DUIMP, BL…" value="${esc(f.busca)}">
+    <input class="busca" id="fBusca" type="search" placeholder="Buscar cliente, fornecedor, pedido, mercadoria, DUIMP, BL, lembrete…" value="${esc(f.busca)}">
     ${podeEditar() ? '<button class="btn-pri" id="btnNovo" style="margin-left:auto">+ Nova importação</button>' : ''}
   </div>
   <div class="card">
@@ -817,7 +1055,7 @@ function renderProcessos(el) {
     <div class="tabela-wrap rolagem"><table>
       <thead>${cabecalho('proc', colsP, { col: 'dped', dir: 'desc' })}</thead>
       <tbody>${linhas.length ? linhas.map(({ p, r, e }) => `<tr class="clic" data-p="${p.id}">
-        <td>${esc(p.pedido || '—')}${p.embarque ? ` <span class="tag" title="Embarque conjunto ${esc(p.embarque)}: mesma DUIMP, custos rateados">conjunto</span>` : ''}</td>
+        <td>${esc(p.pedido || '—')}${p.embarque ? ` <span class="tag" title="Embarque conjunto ${esc(p.embarque)}: mesma DUIMP, custos rateados">conjunto</span>` : ''}${repetidos(p).length ? ` <span class="tag alerta" title="Mesmo pedido em outro processo: ${esc(repetidos(p).map(x => 'nº ' + x.id).join(', '))}">repetido</span>` : ''}${iconeLembrete(p)}</td>
         ${comCli ? `<td>${esc(p.cliente || '—')}</td>` : ''}
         <td>${esc(p.fornecedor)} <span class="nota">${esc(paisDe(p))}</span></td>
         <td>${EMPRESAS[p.empresa] || p.empresa}</td>
@@ -827,8 +1065,8 @@ function renderProcessos(el) {
         <td class="d">${dm(p.cp_chegada_ef || p.cp_chegada_prev || p.previsao_chegada)}</td>
         <td class="n">${r.fob ? F2.format(r.fob) : '—'}</td>
         <td class="n">${r.abertoUSD ? F2.format(r.abertoUSD) : '—'}</td>
-        <td class="n">${p.fator_estimado != null ? FT(Number(p.fator_estimado)) : '—'}</td>
-        <td class="n">${r.tipoFator && r.tipoFator !== 'estimado' ? FT(r.fator) + (r.tipoFator !== 'final' ? ' <span class="nota">pré</span>' : '') : '—'}</td>
+        <td class="n">${FT(fatorEst(p))}</td>
+        <td class="n">${p.rfi ? FT(fatorReal(p, r)) + ' <span class="nota">RFI</span>' : r.tipoFator && r.tipoFator !== 'estimado' ? FT(r.fator) + (r.tipoFator !== 'final' ? ' <span class="nota">pré</span>' : '') : '—'}</td>
         <td>${p.status === 'aberto' && r.conciliado ? '<span class="tag ok">conciliado</span>' : ''}</td>
       </tr>`).join('') : '<tr><td colspan="13" class="vazio">Nenhum processo com esses filtros.</td></tr>'}</tbody>
     </table></div>
@@ -876,11 +1114,16 @@ function renderFicha(el, p) {
     <h2>${p.cliente ? esc(p.cliente) + ' · ' : ''}${esc(p.fornecedor)} · pedido ${esc(p.pedido || '—')}</h2>
     <span class="tag ${e.cls}">${e.nome}</span>
     ${p.status === 'aberto' && r.conciliado ? '<span class="tag ok">tudo conciliado</span>' : ''}
+    ${repetidos(p).length ? `<span class="tag alerta" title="Outro processo da mesma empresa tem o mesmo pedido">pedido repetido: ${repetidos(p).map(x => `<a href="#" data-irp="${x.id}">nº ${x.id}</a>`).join(', ')}</span>` : ''}
     <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
       ${ed ? `<button class="btn" id="btnEditar">Editar dados</button>` : ''}
       ${ed && podeFechar() && p.status === 'aberto' ? `<button class="btn-pri" id="btnFechar">Fechar processo</button>` : ''}
       ${ed && podeFechar() && p.status === 'fechado' ? `<button class="btn" id="btnReabrir">Reabrir</button>` : ''}
     </span>
+  </div>
+  <div class="card lembrete">
+    <div class="topo"><h2>📝 Lembretes</h2><span class="nota">anotações internas deste processo · não aparecem para o cliente</span><span class="acoes"><span class="nota" id="lemMsg"></span></span></div>
+    <textarea id="lemTxt" rows="${Math.min(8, Math.max(2, String(p.observacao || '').split('\n').length + 1))}" placeholder="${ed ? 'Anote aqui o que precisa lembrar deste processo… (salva sozinho)' : 'Sem lembretes.'}" ${ed ? '' : 'disabled'}>${esc(p.observacao || '')}</textarea>
   </div>
   <div class="card">
     <div class="campos">
@@ -902,7 +1145,6 @@ function renderFicha(el, p) {
       ${p.nf_entrada ? campo('NF de entrada', p.nf_entrada) : ''}
     </div>
     ${p.rfi_link ? `<div class="nota" style="margin-top:8px">RFI: ${/^https?:/i.test(p.rfi_link) ? `<a href="${esc(p.rfi_link)}" target="_blank" rel="noopener">${esc(p.rfi_link)}</a>` : esc(p.rfi_link)}</div>` : ''}
-    ${p.observacao ? `<div class="nota" style="margin-top:10px">${esc(p.observacao)}</div>` : ''}
     ${(() => { const g = doEmbarque(p).filter(x => x.id !== p.id); return p.embarque || ed ? `<div class="embarque-linha">
       <span class="nota">Embarque conjunto (mesma DUIMP):</span>
       ${g.length ? `<b>${esc(p.embarque)}</b> · com ${g.map(x => `<a href="#" data-irp="${x.id}">${esc(nomeProc(x))}</a>`).join(', ')}` : '<span class="nota">não — DUIMP só deste processo</span>'}
@@ -925,7 +1167,7 @@ function renderFicha(el, p) {
 
   ${temClientes(p.empresa) ? cardRelatorios(p) : ''}
 
-  <div class="card">
+  ${temClientes(p.empresa) ? cardPviRfi(p) : `<div class="card">
     <div class="topo"><h2>Fator de importação</h2><span class="nota">(câmbios R$ + nacionalização R$) ÷ FOB US$</span></div>
     <div class="fator-box">
       ${kpi('FOB', U(r.fob))}
@@ -936,7 +1178,9 @@ function renderFicha(el, p) {
       ${kpi('Fator estimado', p.fator_estimado != null ? FT(Number(p.fator_estimado)) : '—', p.fator_estimado != null && r.tipoFator && r.tipoFator !== 'estimado' ? `diferença ${(r.fator - p.fator_estimado >= 0 ? '+' : '') + FT(r.fator - p.fator_estimado)}` : 'calculadora aduaneira')}
     </div>
     ${p.fator_planilha && p.status === 'fechado' && Math.abs(p.fator_planilha - (r.fator || 0)) > 0.01 ? `<div class="nota verm" style="margin-top:8px">Fator na planilha antiga: ${FT(p.fator_planilha)}</div>` : ''}
-  </div>
+  </div>`}
+
+  ${htmlComparativo(p)}
 
   <div class="card">
     <div class="topo"><h2>Checkpoints</h2>${tempoTotal != null ? `<span class="nota">tempo total produção → estoque: ${tempoTotal} dias</span>` : ''}
@@ -969,7 +1213,7 @@ function renderFicha(el, p) {
     <div class="nota" style="margin-top:8px">"No fluxo" leva o pagamento em aberto ao Fluxo de caixa projetado do painel. Depois de pago, ele sai do fluxo (o pagamento passa a vir do ERP).</div>
   </div>
 
-  <div class="card">
+  ${temClientes(p.empresa) && !estm && !temNac(p) ? '' : `<div class="card">
     <div class="topo"><h2>Nacionalização · estimado × realizado</h2>
       ${p.nac_conciliada ? '<span class="tag ok">conciliada</span>' : (temNac(p) ? '<span class="tag aviso">a conciliar</span>' : '')}
       ${estm ? `<span class="nota">estimativa de ${dm(estm.data)} · cenário ${CENARIOS[cenarioV2(estm.cenario, p)]}</span>` : ''}
@@ -984,12 +1228,19 @@ function renderFicha(el, p) {
       <tbody>${linhasEstReal.map(l => linhaEstReal(l)).join('')}</tbody>
     </table></div>
     ${!estm ? '<div class="nota" style="margin-top:8px">Sem estimativa: use "Fazer estimativa" para calcular na calculadora aduaneira e comparar com o realizado.</div>' : ''}
-  </div>`;
+  </div>`}`;
 
   $('#btnVoltar').onclick = () => { est.abertoId = null; abrir('processos'); };
   el.querySelectorAll('[data-irp]').forEach(a => a.onclick = ev => { ev.preventDefault(); abrirProcesso(Number(a.dataset.irp)); });
   if (temClientes(p.empresa)) ligarRelatorios(el, p);
+  // títulos do ERP: busca em segundo plano e troca só o quadro (não atrapalha quem está digitando)
+  if (temFluxo(p.empresa) && pedNum(p) && !erpDe(p)) carregarErp(mesmoTitulo(p)).then(() => {
+    const q = document.getElementById('cardErp'); if (!q || est.abertoId !== p.id) return;
+    q.outerHTML = htmlComparativo(p);
+    document.querySelectorAll('#cardErp [data-irp]').forEach(a => a.onclick = ev => { ev.preventDefault(); abrirProcesso(Number(a.dataset.irp)); });
+  });
   if (!ed) return;
+  ligarLembrete(p);
   if ($('#btnJuntar')) $('#btnJuntar').onclick = () => formJuntar(p);
   if ($('#btnSeparar')) $('#btnSeparar').onclick = async () => {
     const resto = doEmbarque(p).filter(x => x.id !== p.id);
@@ -1004,10 +1255,10 @@ function renderFicha(el, p) {
   if ($('#btnCarga')) $('#btnCarga').onclick = () => formCarga(p);
   $('#btnParc').onclick = () => formParcela(p, null, 'Câmbio');
   $('#btnNum').onclick = () => formParcela(p, null, 'Numerário');
-  $('#btnNac').onclick = () => formNacionalizacao(p);
+  if ($('#btnNac')) $('#btnNac').onclick = () => formNacionalizacao(p);
   if ($('#btnLerDuimp')) $('#btnLerDuimp').onclick = () => lerDocsDuimp(p);
   if ($('#btnConcErp')) $('#btnConcErp').onclick = () => conciliarErp(p);
-  $('#btnCalc').onclick = () => abrirCalculadora(p);
+  if ($('#btnCalc')) $('#btnCalc').onclick = () => abrirCalculadora(p);
   ligarFluxo(el);
   if ($('#btnTudoFluxo')) $('#btnTudoFluxo').onclick = async () => {
     const alvo = pags.filter(c => !c.pago && !c.no_fluxo && c.data_prevista);
@@ -1032,6 +1283,49 @@ function renderFicha(el, p) {
     if (!await confirmar('Reabrir processo', 'O processo volta para "em aberto". Continuar?', 'Reabrir')) return;
     await gravar('imp_processos', { status: 'aberto' }, p.id, p);
   };
+}
+// caixa de lembretes: grava sozinha (1,5 s depois de parar de digitar, ou ao sair da caixa)
+function ligarLembrete(p) {
+  const t = document.getElementById('lemTxt'), msg = document.getElementById('lemMsg'); if (!t) return;
+  let timer = null, gravando = null;
+  const salvar = async () => {
+    clearTimeout(timer);
+    const v = t.value.replace(/\s+$/, ''), atual = p.observacao || '';
+    if (v === atual) return;
+    msg.textContent = 'salvando…'; msg.className = 'nota';
+    try {
+      gravando = gravar('imp_processos', { observacao: v || null }, p.id, p, true);
+      await gravando; p.observacao = v || null;
+      msg.textContent = 'salvo às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); msg.className = 'nota verde';
+    } catch (e) { msg.textContent = 'não salvou: ' + e.message; msg.className = 'nota verm'; }
+  };
+  t.addEventListener('input', () => { msg.textContent = 'alterado…'; msg.className = 'nota'; clearTimeout(timer); timer = setTimeout(salvar, 1500); });
+  t.addEventListener('blur', salvar);
+}
+
+// Smarthub: PVI (estimado) × RFI (realizado), área por área
+function cardPviRfi(p) {
+  const a = calcRel(p.pvi), b = calcRel(p.rfi);
+  const AR = (window.SmarthubPVI && window.SmarthubPVI.AREAS) || [];
+  const f4 = v => v == null ? '—' : nf(4).format(v);
+  const dif = (x, y) => x == null || y == null ? null : y - x;
+  const celDif = v => v == null ? '<td class="n">—</td>' : `<td class="n ${Math.abs(v) < 0.005 ? '' : v > 0 ? 'dif-pos' : 'dif-neg'}">${Math.abs(v) < 0.005 ? '0,00' : (v > 0 ? '+' : '') + F2.format(v)}</td>`;
+  const pc = (x, y) => x && y != null ? `<td class="n">${(y - x) / x * 100 > 0 ? '+' : ''}${nf(1).format((y - x) / x * 100)}%</td>` : '<td class="n">—</td>';
+  return `<div class="card">
+    <div class="topo"><h2>Estimado (PVI) × realizado (RFI)</h2><span class="nota">${!a && !b ? 'sem PVI e sem RFI' : !b ? 'RFI ainda não feito: realizado vazio' : !a ? 'sem PVI: só o realizado' : 'diferença = RFI − PVI'}</span></div>
+    <div class="fator-box">
+      ${kpi('Total estimado (PVI)', a ? R0(a.total) : '—', a ? 'fator ' + f4(a.fator) : '')}
+      ${kpi('Total realizado (RFI)', b ? R0(b.total) : '—', b ? 'fator ' + f4(b.fator) : '')}
+      ${kpi('Diferença', a && b ? `<span class="${b.total - a.total > 0.004 ? 'verm' : 'verde'}">${b.total - a.total >= 0 ? '+' : '−'}${R0(Math.abs(b.total - a.total))}</span>` : '—', a && b && a.total ? nf(1).format((b.total - a.total) / a.total * 100) + '% sobre o PVI' : '')}
+      ${kpi('Fator com créditos', f4(b ? b.fatorCred : a && a.fatorCred), b ? 'realizado' + (a ? ' · PVI ' + f4(a.fatorCred) : '') : a ? 'estimado' : '')}
+    </div>
+    ${a || b ? `<div class="tabela-wrap" style="margin-top:10px"><table>
+      <thead><tr><th></th><th class="n">Estimado (PVI)</th><th class="n">Realizado (RFI)</th><th class="n">Diferença</th><th class="n">%</th></tr></thead>
+      <tbody>${AR.map(x => { const e = a ? a.areas[x.k] : null, r = b ? b.areas[x.k] : null; return `<tr><td>${x.num} · ${esc(x.nome)}</td><td class="n">${e == null ? '—' : F2.format(e)}</td><td class="n">${r == null ? '—' : F2.format(r)}</td>${celDif(dif(e, r))}${pc(e, r)}</tr>`; }).join('')}</tbody>
+      <tfoot><tr><td>Total da operação</td><td class="n">${a ? F2.format(a.total) : '—'}</td><td class="n">${b ? F2.format(b.total) : '—'}</td>${celDif(dif(a && a.total, b && b.total))}${pc(a && a.total, b && b.total)}</tr>
+        <tr><td>Fator</td><td class="n">${f4(a && a.fator)}</td><td class="n">${f4(b && b.fator)}</td><td class="n">${a && b && a.fator != null && b.fator != null ? (b.fator - a.fator >= 0 ? '+' : '') + f4(b.fator - a.fator) : '—'}</td><td></td></tr></tfoot>
+    </table></div>` : ''}
+  </div>`;
 }
 function linhaEstReal(l) {
   const fmt = v => v == null ? '—' : l.fator ? FT(v) : l.usd ? U(v) : F2.format(v);
@@ -1070,18 +1364,12 @@ function cardRelatorios(p) {
   if (!SH()) return '';
   const ed = podeEditar(), cli = clienteDe(p);
   const bloco = tipo => {
-    const d = p[tipo], r = d ? SH().calcular(d) : null, lib = p[tipo + '_liberado'], em = p[tipo + '_atualizado_em'];
+    const d = p[tipo], r = d ? calcRel(d) : null, lib = p[tipo + '_liberado'], em = p[tipo + '_atualizado_em'];
     const nome = tipo === 'pvi' ? 'PVI · Prévia de Valores de Importação' : 'RFI · Relatório Final de Importação';
-    const rp = tipo === 'rfi' && d && p.pvi ? SH().calcular(p.pvi) : null;
-    const dif = rp ? r.total - rp.total : null;
     return `<div class="rel-bloco ${tipo}">
       <div class="rel-tit"><span class="rel-sigla ${tipo}">${tipo.toUpperCase()}</span><b>${nome}</b>
         ${d ? (lib ? '<span class="tag ok">liberado para o cliente</span>' : '<span class="tag">só interno</span>') : '<span class="tag">não feito</span>'}</div>
-      ${d ? `<div class="rel-num"><div><span class="nota">Total da operação</span><b>${R(r.total)}</b></div>
-        <div><span class="nota">Fator</span><b>${r.fator != null ? SH().fmt(r.fator, 4) : '—'}</b></div>
-        <div><span class="nota">Fator com créditos</span><b>${r.fatorCred != null ? SH().fmt(r.fatorCred, 4) : '—'}</b></div>
-        ${rp ? `<div><span class="nota">x prévia</span><b class="${dif > 0.004 ? 'verm' : dif < -0.004 ? 'verde' : ''}">${dif >= 0 ? '+' : '−'}${R(Math.abs(dif))}</b></div>` : ''}</div>
-        <div class="nota">Relatório de ${dmy(d.data)}${em ? ' · salvo em ' + new Date(em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}${r.avisos.length ? ` · <span class="verm">${r.avisos.length} aviso(s)</span>` : ''}</div>` : `<div class="nota">${tipo === 'pvi' ? 'Ainda sem prévia. Preencha com as NCMs, as alíquotas, os câmbios e as despesas estimadas.' : p.pvi ? 'Quando a operação terminar, inicie o RFI: ele copia o PVI e você troca pelos valores reais.' : 'Faça o PVI primeiro: o RFI nasce dele.'}</div>`}
+      ${d ? `<div class="nota">Total ${R(r.total)} · fator ${r.fator != null ? SH().fmt(r.fator, 4) : '—'} · relatório de ${dmy(d.data)}${em ? ' · salvo em ' + new Date(em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}${r.avisos.length ? ` · <span class="verm">${r.avisos.length} aviso(s)</span>` : ''}</div>` : `<div class="nota">${tipo === 'pvi' ? 'Ainda sem prévia. Preencha com as NCMs, as alíquotas, os câmbios e as despesas estimadas.' : p.pvi ? 'Quando a operação terminar, inicie o RFI: ele copia o PVI e você troca pelos valores reais.' : 'Faça o PVI primeiro: o RFI nasce dele.'}</div>`}
       <div class="filtros" style="margin:8px 0 0">
         ${d ? `<button class="btn" data-relpdf="${tipo}">Baixar PDF</button>` : ''}
         ${ed && (tipo === 'pvi' || p.pvi || d) ? `<button class="btn${d ? '' : '-pri'}" data-reled="${tipo}">${d ? 'Editar' : tipo === 'pvi' ? 'Preencher PVI' : 'Iniciar RFI'}</button>` : ''}
@@ -1227,7 +1515,11 @@ function renderRelatorio(el, p) {
   if ($('#relSalvar')) $('#relSalvar').onclick = async ev => {
     const b = ev.target; b.disabled = true;
     try {
-      await gravar('imp_processos', { [tipo]: JSON.parse(JSON.stringify(d)), [tipo + '_atualizado_em']: new Date().toISOString() }, p.id, p, true);
+      const doc = JSON.parse(JSON.stringify(d));
+      const extra = camposDoRelatorio({ ...p, [tipo]: doc }, tipo, doc);
+      await gravar('imp_processos', { [tipo]: doc, [tipo + '_atualizado_em']: new Date().toISOString(), ...extra }, p.id, p, true);
+      const mud = [...new Set(Object.keys(extra).map(k => NOMES_CAMPO[k] || k))];
+      if (mud.length) setTimeout(() => { const n = document.querySelector('#relTotais'); if (n) n.insertAdjacentHTML('beforeend', `<div class="nota verde" style="margin-top:8px">Processo atualizado: ${esc(mud.join(', '))}.</div>`); }, 50);
       est.rel.sujo = false; est.rel.novo = false; atualizar();
       b.textContent = 'Salvo ✓'; setTimeout(() => { if (b.isConnected) { b.textContent = 'Salvar'; b.disabled = false; } }, 1500);
       if (!est.demo) recarregar().catch(() => {});
@@ -1883,7 +2175,8 @@ function atualizarPrecif(r) {
     <div class="tabela-wrap"><table><thead><tr><th></th>${cols.map(cl => `<th class="n">${cl.tit}</th>`).join('')}</tr></thead><tbody>
       ${L2('Preço de tabela', 'preco', false, true)}${L2('(−) Desconto', 'desc')}${L2('(=) Venda', 'venda', false, true)}${L2('(−) CMV (custo unitário)', 'cmv')}
       ${L2('(−) Impostos de saída', 'imp')}${L2('(−) Comissão', 'com')}${L2('(=) Margem 1', 'm1', false, true)}${L2('Margem 1, %', 'm1p', true)}
-      ${L2('(+) Créditos (IPI + ICMS)', 'cred')}${L2('(=) Margem 2', 'm2', false, true)}${L2('Margem 2, %', 'm2p', true, true)}</tbody></table></div>`;
+      ${L2('(+) Créditos (IPI + ICMS)', 'cred')}${L2('(=) Margem 2', 'm2', false, true)}${L2('Margem 2, %', 'm2p', true, true)}
+      <tr title="Preço de tabela (R$) ÷ FOB unitário (US$)" style="font-weight:650"><td>Markup de venda <span class="nota">preço de tabela ÷ FOB US$ ${F2.format(x.fob)}</span></td>${cols.map(cl => `<td class="n">${!cl.pr || !x.fob ? '—' : F4.format(cl.pr.preco / x.fob)}</td>`).join('')}</tr></tbody></table></div>`;
   $('#cPrItem').onchange = e => { pc.item = Number(e.target.value); atualizarPrecif(r); };
   $('#cPrEmp').onchange = e => { pc.emp = Number(e.target.value); atualizarPrecif(r); };
 }
@@ -1993,7 +2286,7 @@ async function baixarExcel() {
   btn.disabled = true; btn.textContent = 'Gerando…';
   try {
     if (!window.ExcelJS) await carregarScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
-    if (!window.gerarExcelEstimativa) await carregarScript('excel-estimativa.js?v=20261127');
+    if (!window.gerarExcelEstimativa) await carregarScript('excel-estimativa.js?v=20261202');
     const buf = await window.gerarExcelEstimativa(window.ExcelJS, d);
     const proc = est.processos.find(x => x.id === est.calc.processo_id);
     const nome = ['Estimativa e precificação', proc ? [proc.pedido, proc.fornecedor].filter(Boolean).join(' ') : (d.mercadoria || 'simulação'), d.data]
@@ -2377,7 +2670,7 @@ function formDados(p) {
       ['pedido', 'Pedido', 'text'], ['data_pedido', 'Data do pedido', 'date'],
       ['mercadoria', 'Mercadoria / produto', 'text'], ['modal', 'Modal', 'select', [['', '—'], ['Marítimo', 'Marítimo'], ['Aéreo', 'Aéreo'], ['Courier', 'Courier (DHL, FedEx…)']]],
       ['previsao_chegada', 'Previsão de chegada', 'date'], ['fob_usd', 'FOB total da invoice (US$)', 'num'], ['fator_estimado', 'Fator estimado (ou use a calculadora)', 'num'],
-      ['observacao', 'Observação', 'area'],
+      ['observacao', 'Lembretes / anotações', 'area'],
     ]],
     ['Embarque', [
       ['tipo_container', 'Tipo de contêiner', 'lista', ['20 dry', '40 dry', '40 NOR', '40HQ', 'LCL', ...lista('tipo_container')].filter((x, i, a) => a.indexOf(x) === i)],
