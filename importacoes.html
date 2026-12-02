@@ -570,6 +570,8 @@ function htmlComparativo(p, compacto) {
 }
 
 const fornDe = p => (((est.porBase || {})[baseDe(p.empresa)] || {}).forn || {})[p.fornecedor] || {};
+// a coluna "cidade" do fornecedor existe no banco? (migração de 2026-12-02)
+const temColCidade = () => est.demo || Object.values(est.porBase || {}).some(b => Object.values(b.forn || {}).some(f => 'cidade' in f));
 const paisDe = p => fornDe(p).pais || '';
 const podeEditar = () => !!est.perfil && (est.perfil.admin || (est.perfil.editor && (est.perfil.areas || []).includes('importacoes')));
 // gestor de importações: fecha/reabre processo, marca pago/conciliado e usa créditos (admin, ou quem tem a área "imp_gestor")
@@ -693,7 +695,7 @@ function renderGeral(el) {
   const lCam = ordenar('gCam', caminho, colsCam, { col: 'cheg', dir: 'asc' });
   const lFec = ordenar('gFec', aFechar, colsFec, { col: 'di', dir: 'asc' });
 
-  el.innerHTML = `${filtroEmpresa()}
+  el.innerHTML = `<div class="filtros">${chipsEmpresas()}<button class="btn" id="btnMapa" style="margin-left:auto" title="Mapa do mundo com cada processo em aberto pela etapa, e a tabela por data de chegada">🗺️ Mapa das importações (PDF)</button></div>
   ${cardAvisosVinculo(procs)}
   <div class="kpis">
     ${kpi('Processos em aberto', F0.format(abertos.length), `${caminho.length} a caminho · ${aFechar.length} nacionalizados`)}
@@ -752,6 +754,7 @@ function renderGeral(el) {
   ligarOrdenacao(el);
   ligarFluxo(el);
   ligarAvisosVinculo(el, procs);
+  $('#btnMapa').onclick = ev => baixarMapa(ev.currentTarget);
   // títulos do ERP dos processos em aberto: em segundo plano; quando chegam, redesenha só os dois quadros
   carregarErp(abertos).then(mudou => {
     if (!mudou || est.sub !== 'geral' || est.abertoId) return;
@@ -847,6 +850,25 @@ function ligarAvisosVinculo(el, procs) {
   };
 }
 
+// mapa das importações em PDF (desenho e tabela em mapa-importacoes.js)
+async function baixarMapa(btn) {
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Gerando o mapa…';
+  try {
+    if (!window.MapaImportacoes) await carregarScript('mapa-importacoes.js?v=20261202');
+    await prepararPDF();
+    const emps = empresasFiltro(), hoje = hojeISO();
+    const lista = est.processos.filter(p => emps.includes(p.empresa) && p.status === 'aberto').map(p => ({
+      p, forn: fornDe(p), empresa: EMPRESAS[p.empresa] || String(p.empresa), cliente: temClientes(p.empresa) ? p.cliente : null,
+      numerarioPago: pagamentosDe(p).some(c => !ehCambio(c) && c.pago) }));
+    if (!lista.length) return alertaInfo('Nenhum processo em aberto nas empresas marcadas.');
+    const logo = await fetch('logo-feromax.png').then(r => r.blob()).then(b => new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); })).catch(() => null);
+    const { doc } = await window.MapaImportacoes.gerarPdf(lista, { hoje, logo, titulo: 'Mapa das importações',
+      sub: `${emps.map(e => EMPRESAS[e]).join(' + ')} · ${dm(hoje)} · ${lista.length} processo(s) em aberto` });
+    doc.save(`Mapa_importacoes_${hoje}.pdf`);
+  } catch (e) { alertaErro('Não consegui gerar o mapa: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = txt; }
+}
+
 // comissão da assessoria: valor (quem digita) + situação paga / a receber e data (gestor)
 function formComissao(p) {
   const g = podePagar(p.empresa);
@@ -940,6 +962,7 @@ function renderEmbarques(el) {
     ${chipsEmpresas()}
     <label class="chk-fluxo"><input type="checkbox" id="eAtivos" ${f.ativos ? 'checked' : ''}> Só em andamento</label>
     <button class="btn" id="eLimpar" style="margin-left:auto">Redefinir filtros</button>
+    <button class="btn" id="btnMapaE" title="Mapa do mundo com cada processo em aberto pela etapa, e a tabela por data de chegada">🗺️ Mapa das importações (PDF)</button>
   </div>
   <div class="card"><div class="filtros-emb">
     ${sel('eSt', 'Status do embarque', STATUS_EMB, f.status)}
@@ -989,6 +1012,7 @@ function renderEmbarques(el) {
   liga('eSt', 'status'); liga('eCli', 'cliente'); liga('eForn', 'forn'); liga('eAg', 'agente'); liga('eDesp', 'desp'); liga('ePag', 'pag');
   $('#eAtivos').onchange = e => { f.ativos = e.target.checked; redesenhar(); };
   $('#eLimpar').onclick = () => { est.filtroEmb = null; redesenhar(); };
+  $('#btnMapaE').onclick = ev => baixarMapa(ev.currentTarget);
   el.querySelectorAll('tr[data-p]').forEach(tr => tr.onclick = ev => {
     if (ev.target.closest('a')) return;
     const cp = ev.target.closest('[data-cp]'), cm = ev.target.closest('[data-com]'), cg = ev.target.closest('[data-carga]');
@@ -1141,7 +1165,7 @@ function renderFicha(el, p) {
   <div class="card">
     <div class="campos">
       ${campo('Empresa', EMPRESAS[p.empresa] || p.empresa)}
-      ${campo('País', forn.pais || '—')}
+      ${campo('País / cidade', [forn.pais, forn.cidade].filter(Boolean).join(' · ') || '—')}
       ${campo('Condição de pagamento', forn.condicao_pagamento || '—')}
       ${campo('Mercadoria', p.mercadoria || '—')}
       ${campo('Modal', p.modal || '—')}
@@ -2678,6 +2702,7 @@ function formDados(p) {
   const forn = est.fornecedores[p.fornecedor] || {};
   const nomesForn = Object.keys(est.fornecedores).sort();
   const paises = [...new Set(Object.values(est.fornecedores).map(f => f.pais).filter(Boolean))].sort();
+  const cidades = [...new Set(Object.values(est.fornecedores).map(f => f.cidade).filter(Boolean))].sort();
   const lista = campo => [...new Set(est.processos.map(x => x[campo]).filter(Boolean))].sort();
   const clientes = lista('cliente');
   const gestor = podeFechar();
@@ -2699,17 +2724,19 @@ function formDados(p) {
       ['frete_usd', 'Frete internacional (US$)', 'num'], ['nf_entrada', 'NF de entrada', 'text'], ['rfi_link', 'RFI antigo, feito no Excel (link ou nome do PDF)', 'text'],
     ]],
     ['Assessoria (importação para cliente)', [['comissao_valor', 'Comissão (R$) · o recebimento é marcado na ficha do processo', 'num']]],
-    ['Fornecedor', [['_pais', 'País', 'lista', paises], ['_cond', 'Condição de pagamento', 'text']]],
+    ['Fornecedor', [['_pais', 'País', 'lista', paises], ['_cidade', 'Cidade (para o mapa)', 'lista', cidades], ['_cond', 'Condição de pagamento', 'text']]],
     ...(novo ? [['Mais fornecedores no mesmo embarque (mesma DUIMP)', [['_outros', 'Um fornecedor por linha — cria um processo para cada um, já juntos neste embarque', 'area']]]] : []),
-  ], { ...p, _pais: forn.pais, _cond: forn.condicao_pagamento }, async v => {
+  ], { ...p, _pais: forn.pais, _cidade: forn.cidade, _cond: forn.condicao_pagamento }, async v => {
     if (!v.fornecedor) throw new Error('Informe o fornecedor.');
     v.empresa = Number(v.empresa);
-    const { _pais, _cond, _outros, ...reg } = v;
+    const { _pais, _cidade, _cond, _outros, ...reg } = v;
     if (!temClientes(v.empresa)) { reg.cliente = null; delete reg.comissao_valor; }
     else await vincularCliente(reg);
     const bv = baseDe(v.empresa), f = ((est.porBase[bv] || {}).forn || {})[v.fornecedor];
-    if (!f || f.pais !== _pais || f.condicao_pagamento !== _cond)
-      await gravarFornecedor({ nome: v.fornecedor, pais: _pais, condicao_pagamento: _cond }, bv);
+    const comCidade = temColCidade();
+    if (!f || f.pais !== _pais || f.condicao_pagamento !== _cond || (comCidade && (f.cidade || null) !== (_cidade || null)))
+      await gravarFornecedor({ nome: v.fornecedor, pais: _pais, condicao_pagamento: _cond, ...(comCidade ? { cidade: _cidade } : {}) }, bv);
+    if (_cidade && !comCidade) setTimeout(() => alertaInfo('Os dados foram salvos, mas a <b>cidade</b> ainda não: o banco precisa de uma coluna nova (arquivo MIGRACAO-IMP-FORNECEDOR-CIDADE-2026-12-02.sql). Peça para rodar e depois informe a cidade de novo.'), 300);
     if (novo) {
       reg.status = 'aberto';
       const outros = String(_outros || '').split(/\n|;/).map(x => x.trim()).filter(x => x && x !== v.fornecedor);
@@ -2732,7 +2759,7 @@ function formDados(p) {
   fmD.elements.empresa.addEventListener('change', verCliente); verCliente();
   m.querySelector('[name=fornecedor]').addEventListener('change', e => {
     const f = est.fornecedores[e.target.value]; const fm = e.target.form;
-    if (f) { fm.elements._pais.value = f.pais || ''; fm.elements._cond.value = f.condicao_pagamento || ''; }
+    if (f) { fm.elements._pais.value = f.pais || ''; fm.elements._cidade.value = f.cidade || ''; fm.elements._cond.value = f.condicao_pagamento || ''; }
   });
 }
 

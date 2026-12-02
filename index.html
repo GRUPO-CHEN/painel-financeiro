@@ -1399,6 +1399,7 @@ function renderDre(el) {
       <label class="rot"><input type="checkbox" id="dreMeses" ${cfg.meses ? 'checked' : ''}> mostrar meses</label>
 
       <button class="chip" id="dreAbrir">Expandir tudo</button><button class="chip" id="dreFechar">Recolher tudo</button>
+      <button class="chip" id="drePdf" title="Últimos 12 meses fechados e o ano vigente, das empresas marcadas">📄 PDF para o consultor</button>
     </div>
     <div class="nota">Competência (data de emissão) · ${rotPer}${notaIr} · clique num grupo para abrir as contas</div>
     ${!nM ? '<div class="vazio">Selecione pelo menos um mês no período.</div>' : `<div class="tabela-wrap rolagem"><table class="dre">
@@ -1422,6 +1423,84 @@ function renderDre(el) {
   el.querySelectorAll('tr.g').forEach(tr => tr.onclick = () => marcar(tr.dataset.g, !cfg.abertos.includes(tr.dataset.g)));
   $('#dreAbrir').onclick = () => DRE_GRUPOS.filter(g => !g.soma).forEach(g => marcar(g.id, true));
   $('#dreFechar').onclick = () => DRE_GRUPOS.filter(g => !g.soma).forEach(g => marcar(g.id, false));
+  $('#drePdf').onclick = ev => pdfDre(ev.currentTarget);
+}
+
+// ---------- PDF do DRE (para o consultor): últimos 12 meses fechados + ano vigente ----------
+function carregarJs(src) {
+  return new Promise((ok, erro) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => erro(new Error('não carregou ' + src)); document.head.appendChild(s); });
+}
+async function imagemDataUrl(src) {
+  const b = await fetch(src).then(r => r.blob());
+  return new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); });
+}
+async function pdfDre(btn) {
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Gerando…';
+  try {
+    if (!window.jspdf) await carregarJs('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    if (!window.jspdf.jsPDF.API.autoTable) await carregarJs('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+    const L = est.dadosDre.linhas, mesHoje = hojeISO().slice(0, 7), fimF = somaMes(mesHoje, -1), ano = mesHoje.slice(0, 4);
+    const ult12 = Array.from({ length: 12 }, (_, k) => somaMes(fimF, k - 11));
+    const anoMeses = Array.from({ length: Number(mesHoje.slice(5, 7)) }, (_, k) => `${ano}-${String(k + 1).padStart(2, '0')}`);
+    // calcula com outro período sem mexer no filtro da tela
+    const calcCom = sel => { const old = est.dreCfg; est.dreCfg = { ...(old || {}), sel }; try { return calcDre(L); } finally { est.dreCfg = old; } };
+    const A = calcCom(ult12), B = calcCom(anoMeses);
+    const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+    const logo = await imagemDataUrl('logo-feromax.png').catch(() => null);
+    const emps = est.empresas.map(nomeEmpresa).join(' + ');
+    const n0 = v => Math.abs(v) < 0.5 ? '–' : Math.round(v).toLocaleString('pt-BR');
+    const p1 = x => isFinite(x) && Math.abs(x) > 0.0005 ? (x * 100).toFixed(1).replace('.', ',') + '%' : '';
+    const AZUL = [31, 78, 180];
+    const cabecalho = (titulo, sub) => {
+      if (logo) doc.addImage(logo, 'PNG', 10, 8, 42, 7.5);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(20); doc.text(titulo, W - 10, 12, { align: 'right' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(90); doc.text(sub, W - 10, 17, { align: 'right' });
+      doc.setDrawColor(...AZUL); doc.setLineWidth(0.4); doc.line(10, 20, W - 10, 20);
+    };
+    const tabela = (D, titulo, sub) => {
+      const { meses, idxs, gV, gC, porConta, tot, med, recT, sepAt, iAtual } = D;
+      cabecalho(titulo, sub);
+      const head = ['Conta', ...idxs.map(k => rotMes(meses[k])), 'Total', 'Média/mês', ...(sepAt ? [rotMes(meses[iAtual]) + ' parcial'] : []), '% receita'];
+      const lin = (nome, a, estilo) => ({ c: [nome, ...idxs.map(k => n0(a[k])), n0(tot(a)), n0(med(a)), ...(sepAt ? [n0(a[iAtual])] : []), recT ? p1(tot(a) / recT) : ''], estilo });
+      const body = [];
+      for (const g of DRE_GRUPOS) {
+        if (g.fora) continue;
+        if (g.soma) { body.push(lin(g.nome, gV[g.id], g.d ? 'destaque' : 'soma')); continue; }
+        body.push(lin(g.nome, gV[g.id], 'grupo'));
+        for (const c of gC[g.id].sort((x, y) => Math.abs(tot(porConta.get(y))) - Math.abs(tot(porConta.get(x)))))
+          body.push(lin('   ' + (c === 'CMV' ? 'Custo das mercadorias vendidas' : `${descConta(c)} (${c})`), porConta.get(c), 'conta'));
+      }
+      doc.autoTable({
+        startY: 24, margin: { left: 10, right: 10, top: 24, bottom: 12 }, head: [head], body: body.map(x => x.c),
+        styles: { font: 'helvetica', fontSize: 6.2, cellPadding: 0.55, halign: 'right', lineColor: [225, 228, 235], lineWidth: 0.1, overflow: 'ellipsize' },
+        headStyles: { fillColor: AZUL, textColor: 255, fontStyle: 'bold', halign: 'right' },
+        columnStyles: { 0: { halign: 'left', cellWidth: 58 } },
+        didParseCell: d => {
+          if (d.section === 'head' && d.column.index === 0) d.cell.styles.halign = 'left';
+          if (d.section !== 'body') return;
+          const e = body[d.row.index].estilo, v = String(d.cell.raw || '');
+          if (e === 'conta') { d.cell.styles.textColor = 95; d.cell.styles.fontSize = 6; }
+          if (e === 'grupo') { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = [244, 246, 250]; }
+          if (e === 'soma') { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = [232, 238, 250]; }
+          if (e === 'destaque') { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = [212, 224, 248]; }
+          if (d.column.index > 0 && v.startsWith('-')) d.cell.styles.textColor = [176, 32, 32];
+        },
+      });
+      const y = doc.lastAutoTable.finalY + 4;
+      const notas = ['Competência (data de emissão). Valores em R$. Transferências entre contas (08.01 e 11.01.98) fora do DRE.',
+        sepAt ? `${rotMes(meses[iAtual])} é parcial (mês em andamento): fica fora do total e da média.` + (D.notaIr ? D.notaIr.replace(/^ · /, ' ') : '') : ''].filter(Boolean);
+      doc.setFontSize(6.8); doc.setTextColor(110);
+      notas.forEach((n, i) => { if (y + i * 3.5 < H - 12) doc.text(n, 10, y + i * 3.5, { maxWidth: W - 20 }); });
+    };
+    tabela(A, 'DRE · últimos 12 meses fechados', `${emps} · ${rotMes(ult12[0])} a ${rotMes(ult12[11])}`);
+    doc.addPage();
+    tabela(B, `DRE · ano ${ano}`, `${emps} · ${B.sepAt ? `jan a ${MESES_ABREV[Number(mesHoje.slice(5, 7)) - 2]} fechados + ${rotMes(mesHoje)} parcial` : rotPeriodoDre(B)}`);
+    const nP = doc.getNumberOfPages(), quando = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    for (let i = 1; i <= nP; i++) { doc.setPage(i); doc.setFontSize(7); doc.setTextColor(140); doc.text(`Grupo Feromax · DRE gerencial · gerado em ${quando}`, 10, H - 6); doc.text(`Página ${i} de ${nP}`, W - 10, H - 6, { align: 'right' }); }
+    doc.save(`DRE_${est.empresas.map(nomeEmpresa).join('_')}_${hojeISO()}.pdf`);
+  } catch (e) { alert('Não consegui gerar o PDF: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = txt; }
 }
 
 // ======================= PERFORMANCE DE VENDAS (NEWDASH) =======================
