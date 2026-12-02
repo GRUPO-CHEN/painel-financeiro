@@ -383,7 +383,15 @@ function resumo(p) {
   else if (temNac(p) && !semTaxa) { fator = fob ? total / fob : null; tipoFator = 'pré-fechamento'; }
   else if (p.fator_estimado) { fator = Number(p.fator_estimado); tipoFator = 'estimado'; }
   const conciliado = p.status === 'fechado' || (p.nac_conciliada && cs.length > 0 && cs.every(c => c.pago && c.conciliado));
-  return { cs, fob, pagoBRL, pagoUSD, abertoUSD, abertoBRL, semTaxa, nac, total, fator, tipoFator, variacao, conciliado };
+  // antes da DUIMP: previsão com o que está lançado no processo (numerários / outros; sem eles, o numerário da estimativa)
+  const nums = pagamentosDe(p).filter(c => !ehCambio(c));
+  const numLanc = nums.reduce((s, c) => s + (c.pago ? nz(c.valor_brl) : nz(c.valor_previsto_brl)), 0);
+  const numEst = nz(p.estimativa && p.estimativa.resultado && p.estimativa.resultado.numerario);
+  const nacPrev = temNac(p) ? nac : (numLanc || numEst);
+  const fontePrev = temNac(p) ? 'DUIMP' : numLanc ? 'numerários lançados no processo' : numEst ? 'numerário da estimativa' : '';
+  const totalPrev = pagoBRL + abertoBRL + nacPrev;
+  const fatorPrev = fob && !semTaxa && nacPrev ? totalPrev / fob : null;
+  return { cs, fob, pagoBRL, pagoUSD, abertoUSD, abertoBRL, semTaxa, nac, total, fator, tipoFator, variacao, conciliado, nacPrev, fontePrev, totalPrev, fatorPrev };
 }
 
 function etapa(p) {
@@ -1066,7 +1074,7 @@ function renderProcessos(el) {
         <td class="n">${r.fob ? F2.format(r.fob) : '—'}</td>
         <td class="n">${r.abertoUSD ? F2.format(r.abertoUSD) : '—'}</td>
         <td class="n">${FT(fatorEst(p))}</td>
-        <td class="n">${p.rfi ? FT(fatorReal(p, r)) + ' <span class="nota">RFI</span>' : r.tipoFator && r.tipoFator !== 'estimado' ? FT(r.fator) + (r.tipoFator !== 'final' ? ' <span class="nota">pré</span>' : '') : '—'}</td>
+        <td class="n">${p.rfi ? FT(fatorReal(p, r)) + ' <span class="nota">RFI</span>' : r.tipoFator && r.tipoFator !== 'estimado' ? FT(r.fator) + (r.tipoFator !== 'final' ? ' <span class="nota">pré</span>' : '') : p.status === 'aberto' && r.fatorPrev ? FT(r.fatorPrev) + ' <span class="nota" title="Previsto: câmbios + numerários lançados (ou da estimativa), antes da DUIMP">prev.</span>' : '—'}</td>
         <td>${p.status === 'aberto' && r.conciliado ? '<span class="tag ok">conciliado</span>' : ''}</td>
       </tr>`).join('') : '<tr><td colspan="13" class="vazio">Nenhum processo com esses filtros.</td></tr>'}</tbody>
     </table></div>
@@ -1172,11 +1180,17 @@ function renderFicha(el, p) {
     <div class="fator-box">
       ${kpi('FOB', U(r.fob))}
       ${kpi('Câmbios', R0(r.pagoBRL + r.abertoBRL), !r.cs.length ? 'sem parcelas' : r.abertoUSD ? `${R0(r.pagoBRL)} pago + ${R0(r.abertoBRL)} em aberto (taxa ref.)` : 'tudo pago')}
-      ${kpi('Nacionalização', R0(r.nac), p.nac_conciliada ? '<span class="verde">conciliada</span>' : (temNac(p) ? '<span class="verm">a conciliar</span>' : 'aguardando DUIMP'))}
-      ${kpi('Total', R0(r.total))}
-      ${kpi('Fator ' + (r.tipoFator && r.tipoFator !== 'estimado' ? r.tipoFator : 'realizado'), r.tipoFator && r.tipoFator !== 'estimado' ? FT(r.fator) : '—', r.variacao ? `variação cambial ${R0(r.variacao)}` : '')}
-      ${kpi('Fator estimado', p.fator_estimado != null ? FT(Number(p.fator_estimado)) : '—', p.fator_estimado != null && r.tipoFator && r.tipoFator !== 'estimado' ? `diferença ${(r.fator - p.fator_estimado >= 0 ? '+' : '') + FT(r.fator - p.fator_estimado)}` : 'calculadora aduaneira')}
+      ${temNac(p) ? kpi('Nacionalização', R0(r.nac), p.nac_conciliada ? '<span class="verde">conciliada</span>' : '<span class="verm">a conciliar</span>')
+        : kpi('Nacionalização prevista', r.nacPrev ? R0(r.nacPrev) : '—', r.nacPrev ? `${r.fontePrev} · aguardando DUIMP` : 'aguardando DUIMP')}
+      ${kpi(temNac(p) ? 'Total' : 'Total previsto', R0(temNac(p) ? r.total : r.totalPrev))}
+      ${r.tipoFator && r.tipoFator !== 'estimado'
+        ? kpi('Fator ' + r.tipoFator, FT(r.fator), r.variacao ? `variação cambial ${R0(r.variacao)}` : '')
+        : kpi('Fator previsto', FT(r.fatorPrev), r.fatorPrev ? 'muda com as parcelas e numerários abaixo' : r.semTaxa ? 'parcela de câmbio sem taxa' : 'lance o numerário ou faça a estimativa')}
+      ${(() => { const f = r.tipoFator && r.tipoFator !== 'estimado' ? r.fator : r.fatorPrev;
+        return kpi('Fator estimado', p.fator_estimado != null ? FT(Number(p.fator_estimado)) : '—', p.fator_estimado != null && f ? `diferença ${(f - p.fator_estimado >= 0 ? '+' : '') + FT(f - p.fator_estimado)}` : 'calculadora aduaneira'); })()}
     </div>
+    ${(() => { const fe = nz(p.estimativa && p.estimativa.resultado && p.estimativa.resultado.fob_usd);
+      return fe && r.fob && Math.abs(fe - r.fob) > 0.009 ? `<div class="nota verm" style="margin-top:8px">A estimativa foi feita com FOB ${U(fe)} e o processo está com ${U(r.fob)} (diferença ${U(r.fob - fe)}): refaça a estimativa na calculadora para o fator estimado valer.</div>` : ''; })()}
     ${p.fator_planilha && p.status === 'fechado' && Math.abs(p.fator_planilha - (r.fator || 0)) > 0.01 ? `<div class="nota verm" style="margin-top:8px">Fator na planilha antiga: ${FT(p.fator_planilha)}</div>` : ''}
   </div>`}
 
