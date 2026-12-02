@@ -2102,7 +2102,7 @@ function renderProj(el) {
   for (const x of p.dias) {
     const k = semana(x.dt);
     const g = tabSem.get(k) || { k, ent: 0, sai: 0, imp: 0, saldo: 0, menor: Infinity };
-    g.ent += x.ent; g.sai += x.sai; g.imp += x.imp; g.saldo = x.saldo; g.menor = Math.min(g.menor, x.saldo);
+    g.ent += x.ent; g.sai += x.sai; g.imp += x.imp; g.saldo = x.saldo; g.fim = x.dt; g.menor = Math.min(g.menor, x.saldo);
     tabSem.set(k, g);
   }
 
@@ -2160,8 +2160,8 @@ function renderProj(el) {
     <div class="card cheio">
       <h2>Semana a semana</h2>
       <div class="tabela-wrap"><table>
-        <thead><tr><th>Semana de</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Menor saldo</th><th class="n">Saldo no fim</th></tr></thead>
-        <tbody>${[...tabSem.values()].map(g => `<tr><td>${ddmmaa(g.k < d.hoje ? d.hoje : g.k)}</td><td class="n">${R(g.ent)}</td><td class="n">${R(g.sai - g.imp)}</td>${temArea('importacoes') ? `<td class="n">${g.imp ? R(g.imp) : '—'}</td>` : ''}
+        <thead><tr><th>Semana</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Menor saldo</th><th class="n">Saldo no fim da semana</th></tr></thead>
+        <tbody>${[...tabSem.values()].map(g => `<tr><td>${ddmm(g.k < d.hoje ? d.hoje : g.k)} a ${ddmmaa(g.fim)}</td><td class="n">${R(g.ent)}</td><td class="n">${R(g.sai - g.imp)}</td>${temArea('importacoes') ? `<td class="n">${g.imp ? R(g.imp) : '—'}</td>` : ''}
           <td class="n ${g.ent - g.sai < 0 ? 'neg' : ''}">${R(g.ent - g.sai)}</td><td class="n ${g.menor < 0 ? 'neg' : ''}">${R(g.menor)}</td><td class="n ${g.saldo < 0 ? 'neg' : ''}"><b>${R(g.saldo)}</b></td></tr>`).join('')}</tbody>
       </table></div>
     </div>
