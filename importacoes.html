@@ -2973,7 +2973,20 @@ async function conciliarErp(p) {
     return { ...x, tipo, partes };
   });
   const tot = grupo.map((_, i) => linhas.reduce((s, l) => s + l.partes[i], 0));
-  const substituir = g => pagamentosDe(g).filter(c => !ehCambio(c) && ((!c.pago && (String(c.observacao || '').startsWith(OBS_NUM_EST) || String(c.observacao || '').startsWith(OBS_SALDO))) || String(c.observacao || '').startsWith(OBS_ERP)));
+  // lançamento feito à mão (pago ou não) com o mesmo valor da parte do título: é o mesmo pagamento, então é substituído (a anotação vai junto)
+  const manuais = grupo.map((g, i) => {
+    const usados = new Set(), par = new Map();
+    for (const l of linhas) {
+      const v = l.partes[i]; if (l.tipo === 'cambio' || !v) continue;
+      const c = pagamentosDe(g).find(c => !ehCambio(c) && !usados.has(c.id) && !String(c.observacao || '').startsWith(OBS_ERP)
+        && Math.abs(nz(c.pago ? c.valor_brl : c.valor_previsto_brl) - v) < 0.05);
+      if (c) { usados.add(c.id); par.set(l, c); }
+    }
+    return par;
+  });
+  const substituir = g => { const i = grupo.indexOf(g), man = [...manuais[i].values()];
+    return pagamentosDe(g).filter(c => !ehCambio(c) && (man.includes(c) || (!c.pago && (String(c.observacao || '').startsWith(OBS_NUM_EST) || String(c.observacao || '').startsWith(OBS_SALDO))) || String(c.observacao || '').startsWith(OBS_ERP))); };
+  const qtdManuais = manuais.reduce((s, x) => s + x.size, 0);
   const nomeG = g => `${g.pedido || ''} · ${g.fornecedor}`;
   msg(`${linhas.length} parcela(s) do título ${esc([...new Set(linhas.map(l => l.titulo))].join(', '))} no ERP. Numerários repartidos pela nacionalização de cada processo (sem o frete nacional); frete nacional pelo frete nacional de cada um.`);
   m.querySelector('#ceRes').innerHTML = `
@@ -2986,12 +2999,17 @@ async function conciliarErp(p) {
       <tr><td colspan="6" class="nota">Diferença</td>${grupo.map((g, i) => { const d = tot[i] - nac(g); return `<td class="n ${Math.abs(d) < 0.05 ? 'verde' : 'verm'}">${nac(g) ? (Math.abs(d) < 0.005 ? 'ok' : F2.format(d)) : '—'}</td>`; }).join('')}</tr>
     </tbody></table></div>
     ${semNac.length ? `<div class="nota verm" style="margin-top:6px">Sem nacionalização lançada (rateio pela estimativa ou FOB): ${semNac.map(g => esc(nomeG(g))).join(', ')}. O ideal é ler os documentos da DUIMP antes.</div>` : ''}
+    ${qtdManuais ? `<div class="nota" style="margin-top:8px"><b>${qtdManuais} lançamento(s) feito(s) à mão com o mesmo valor de um título do ERP</b> (${manuais.flatMap(x => [...x.values()]).map(c => `${R(c.pago ? c.valor_brl : c.valor_previsto_brl)}${c.observacao ? ' “' + esc(c.observacao) + '”' : ''}`).join(', ')}): serão trocados pelo título do ERP, sem duplicar. A anotação de vocês fica na observação.</div>` : ''}
     <div class="nota" style="margin-top:8px">Ao gravar, cada processo recebe uma parcela de numerário por título (paga ou em aberto, com a data do ERP), no lugar do numerário previsto pela estimativa${grupo.some(g => substituir(g).length) ? ` (${grupo.reduce((s, g) => s + substituir(g).length, 0)} lançamento(s) substituído(s))` : ''}. Elas entram <b>sem</b> a marca “No fluxo” (o título já está no contas a pagar do ERP): marque no pagamento se quiser considerar.</div>`;
   const b = m.querySelector('#ceGravar'); b.hidden = false; b.textContent = `Gravar nos ${grupo.length} processo(s)`;
   b.onclick = async () => {
     b.disabled = true; b.textContent = 'Gravando…';
     try {
       for (const [i, g] of grupo.entries()) {
+        // anotação que já estava no lançamento desse título (conciliação anterior): continua
+        const notaAntiga = l => { const c = pagamentosDe(g).find(c => String(c.observacao || '').startsWith(`${OBS_ERP} ${l.titulo}/${l.parcela} ·`));
+          const x = c ? String(c.observacao).split(`% de ${R(l.valor)}`)[1] : ''; return x ? x.replace(/^\s*·\s*/, '') : ''; };
+        const notas = new Map(linhas.map(l => [l, (manuais[i].get(l) && manuais[i].get(l).observacao) || notaAntiga(l)]));
         for (const c of substituir(g)) {
           if (est.demo) est.cambios = est.cambios.filter(x => x.id !== c.id);
           else { const { error } = await sb.from('imp_cambios').delete().eq('id', c.id); if (error) throw new Error(error.message); }
@@ -3003,7 +3021,7 @@ async function conciliarErp(p) {
           await inserirSemRecarregar('imp_cambios', { processo_id: g.id, empresa: g.empresa, tipo: 'Numerário', ordem: ++ordem,
             valor_previsto_brl: v, valor_brl: l.pago ? v : null, data_prevista: l.vencimento, data_fechamento: l.pago ? l.dt_pagamento : null,
             pago: !!l.pago, conciliado: !!l.pago, no_fluxo: false,
-            observacao: `${OBS_ERP} ${l.titulo}/${l.parcela} · ${l.nome || ''} · ${l.conta} ${CONTA_ERP[l.conta] || ''} · ${pct}% de ${R(l.valor)}` });
+            observacao: `${OBS_ERP} ${l.titulo}/${l.parcela} · ${l.nome || ''} · ${l.conta} ${CONTA_ERP[l.conta] || ''} · ${pct}% de ${R(l.valor)}${notas.get(l) ? ' · ' + notas.get(l) : ''}` });
         }
       }
       fecharModal(m); await depoisDeGravar();
