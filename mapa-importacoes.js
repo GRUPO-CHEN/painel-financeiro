@@ -43,7 +43,7 @@ const LUGARES = {
   'nantong': [31.98, 120.89], 'yangzhou': [32.39, 119.41], 'hefei': [31.82, 117.23], 'wuhan': [30.59, 114.3], 'changsha': [28.23, 112.94], 'zhengzhou': [34.75, 113.62],
   'xian': [34.34, 108.94], 'chengdu': [30.57, 104.07], 'ctu': [30.58, 103.95], 'chongqing': [29.56, 106.55], 'shijiazhuang': [38.04, 114.51], 'cangzhou': [38.3, 116.84],
   'baoding': [38.87, 115.46], 'hengshui': [37.74, 115.67], 'handan': [36.6, 114.49], 'tangshan': [39.63, 118.18], 'xingtai': [37.07, 114.5], 'langfang': [39.54, 116.68],
-  'hong kong': [22.32, 114.17], 'hongkong': [22.32, 114.17], 'hkg': [22.31, 113.92], 'macau': [22.2, 113.55],
+  'hong kong': [22.32, 114.17], 'hongkong': [22.32, 114.17], 'kowloon': [22.32, 114.18], 'ezhou': [30.39, 114.89], 'nanchang': [28.68, 115.86], 'hkg': [22.31, 113.92], 'macau': [22.2, 113.55],
   // províncias (quando só se sabe a província): a capital ou o polo industrial
   'zhejiang': [30.27, 120.15], 'guangdong': [23.13, 113.26], 'jiangsu': [32.06, 118.8], 'shandong': [36.65, 117.12], 'hebei': [38.04, 114.51], 'fujian': [26.07, 119.3],
   'henan': [34.75, 113.62], 'anhui': [31.82, 117.23], 'hubei': [30.59, 114.3], 'hunan': [28.23, 112.94], 'liaoning': [41.8, 123.43], 'sichuan': [30.57, 104.07],
@@ -54,7 +54,7 @@ const LUGARES = {
   'tokyo': [35.68, 139.69], 'osaka': [34.69, 135.5], 'busan': [35.18, 129.08], 'seoul': [37.57, 126.98], 'incheon': [37.46, 126.44], 'singapore': [1.29, 103.85],
   'ho chi minh': [10.82, 106.63], 'hanoi': [21.03, 105.85], 'bangkok': [13.76, 100.5], 'mumbai': [19.08, 72.88], 'chennai': [13.08, 80.27], 'dubai': [25.2, 55.27],
   'istanbul': [41.01, 28.98], 'hamburg': [53.55, 9.99], 'rotterdam': [51.92, 4.48], 'antwerp': [51.22, 4.4], 'genova': [44.41, 8.93], 'genoa': [44.41, 8.93], 'milan': [45.46, 9.19],
-  'milano': [45.46, 9.19], 'frankfurt': [50.11, 8.68], 'munich': [48.14, 11.58], 'new york': [40.71, -74.0], 'miami': [25.76, -80.19], 'houston': [29.76, -95.37], 'los angeles': [34.05, -118.24],
+  'milano': [45.46, 9.19], 'frankfurt': [50.11, 8.68], 'munich': [48.14, 11.58], 'new york': [40.71, -74.0], 'miami': [25.76, -80.19], 'houston': [29.76, -95.37], 'los angeles': [34.05, -118.24], 'los alamitos': [33.8, -118.07], 'long beach': [33.77, -118.19],
   // Brasil
   'santos': [-23.96, -46.3], 'guarulhos': [-23.43, -46.47], 'gru': [-23.43, -46.47], 'viracopos': [-23.0, -47.13], 'vcp': [-23.0, -47.13], 'campinas': [-23.0, -47.13],
   'sao paulo': [-23.55, -46.63], 'itajai': [-26.91, -48.66], 'navegantes': [-26.88, -48.65], 'paranagua': [-25.52, -48.51], 'rio de janeiro': [-22.9, -43.2], 'galeao': [-22.81, -43.25],
@@ -62,7 +62,7 @@ const LUGARES = {
 const PAISES = {
   'china': [31.0, 117.0], 'taiwan': [24.0, 120.9], 'hong kong': [22.32, 114.17], 'japao': [36, 138], 'japan': [36, 138], 'coreia': [36.5, 127.8], 'korea': [36.5, 127.8],
   'vietna': [16, 107], 'vietnam': [16, 107], 'india': [21, 78], 'alemanha': [51, 10], 'germany': [51, 10], 'italia': [43, 12], 'italy': [43, 12], 'espanha': [40, -4],
-  'franca': [46.5, 2.5], 'estados unidos': [39, -98], 'eua': [39, -98], 'usa': [39, -98], 'turquia': [39, 35], 'tailandia': [15, 101], 'malasia': [3, 102],
+  'franca': [46.5, 2.5], 'estados unidos': [39, -98], 'eua': [39, -98], 'usa': [39, -98], 'turquia': [39, 35], 'tailandia': [15, 101], 'malasia': [3, 102], 'singapura': [1.29, 103.85], 'singapore': [1.29, 103.85],
 };
 // porto / aeroporto de saída quando o processo não diz
 const SAIDA_PADRAO = { china: { m: 'shanghai', a: 'pvg' }, taiwan: { m: 'kaohsiung', a: 'tpe' }, 'hong kong': { m: 'hong kong', a: 'hkg' } };

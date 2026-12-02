@@ -854,7 +854,7 @@ function ligarAvisosVinculo(el, procs) {
 async function baixarMapa(btn) {
   const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Gerando o mapa…';
   try {
-    if (!window.MapaImportacoes) await carregarScript('mapa-importacoes.js?v=20261202');
+    if (!window.MapaImportacoes) await carregarScript('mapa-importacoes.js?v=20261202b');
     await prepararPDF();
     const emps = empresasFiltro(), hoje = hojeISO();
     const lista = est.processos.filter(p => emps.includes(p.empresa) && p.status === 'aberto').map(p => ({
