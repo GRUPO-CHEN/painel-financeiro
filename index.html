@@ -400,6 +400,10 @@ const dataCredito = venc => proxUtil(somaDias(proxUtil(venc), 1));
 const semBoleto = () => (est.recSemBoleto || []).filter(t => est.empresas.includes(t.empresa));
 const ehSemBoleto = t => !!t.titulo && (est.recSemBoletoSet || new Set()).has(t.empresa + '|' + t.titulo + '|' + t.parcela);
 const dataEntrada = t => ehSemBoleto(t) ? t.vencimento : dataCredito(t.vencimento);
+// pagamento que vence no sábado, domingo ou feriado sai no próximo dia útil
+const dataSaida = venc => proxUtil(venc);
+// semana do fluxo: de sábado a sexta (o saldo da semana é o de sexta)
+const sabadoDa = s => { const x = parseISO(s); x.setDate(x.getDate() - (x.getDay() + 1) % 7); return iso(x); };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const FAIXAS = { 1: '1 a 30 dias', 2: '31 a 60 dias', 3: '61 a 90 dias', 4: '91 a 180 dias', 5: 'Mais de 180 dias' };
@@ -784,7 +788,7 @@ async function lerProj() {
     receber: junta([...tits.filter(r => r.tipo === 'R').map(r => ({ ...r, vencimento: dataCredito(r.vencimento) })),   // boleto: entra em D+1 útil
       ...semBoleto().filter(t => t.vencimento <= ate).flatMap(t => [   // não é boleto: tira do D+1 e põe no vencimento
         { vencimento: dataCredito(t.vencimento), qtd_aberto: -1, aberto: -t.aberto }, { vencimento: t.vencimento, qtd_aberto: 1, aberto: t.aberto }])]),
-    pagar: junta(tits.filter(r => r.tipo === 'P' && (!contasProj.length || contasProj.includes(Number(r.conta))))),
+    pagar: junta(tits.filter(r => r.tipo === 'P' && (!contasProj.length || contasProj.includes(Number(r.conta)))).map(r => ({ ...r, vencimento: dataSaida(r.vencimento) }))),   // fim de semana / feriado: próximo dia útil
   };
 }
 
@@ -1084,7 +1088,7 @@ const kpi = (rot, val, det = '', cls = '') =>
 function fluxoProjetado(saldo0, ab, hoje) {
   const net = new Map();
   for (const t of ab.R) { const dc = dataEntrada(t); if (dc >= hoje) net.set(dc, (net.get(dc) || 0) + t.aberto); }   // boleto: D+1 útil
-  for (const t of ab.P) if (t.vencimento >= hoje) net.set(t.vencimento, (net.get(t.vencimento) || 0) - t.aberto);
+  for (const t of ab.P) { const ds = dataSaida(t.vencimento); if (ds >= hoje) net.set(ds, (net.get(ds) || 0) - t.aberto); }   // fim de semana / feriado: próximo dia útil
   let sd = saldo0, des = null; const serie = [];
   for (let i = 0; i <= 365; i++) {
     const dia = somaDias(hoje, i); sd += net.get(dia) || 0;
@@ -1108,7 +1112,7 @@ function htmlGeral(c) {
   const fimP = est.fim < hoje ? est.fim : hoje, varC = c.saldoContas - c.iniContas, resCx = c.entradas - c.saidas;
   // PRÓXIMOS 30 DIAS — fixo
   const ate = somaDias(hoje, 30);
-  const fut = l => somaAb(l.filter(t => t.vencimento >= hoje && t.vencimento <= ate));
+  const fut = l => somaAb(l.filter(t => { const ds = dataSaida(t.vencimento); return ds >= hoje && ds <= ate; }));
   const fR = ab ? somaAb(ab.R.filter(t => { const dc = dataEntrada(t); return dc >= hoje && dc <= ate; })) : 0, fP = ab ? fut(ab.P) : 0;
   const fx = est._fluxo = ab && shC !== null ? fluxoProjetado(shC, ab, hoje) : null;
   const des = fx && fx.des, des30 = des && des.data <= ate;
@@ -2061,7 +2065,7 @@ function calcularProj() {
   const d = est.dadosProj;
   const mapa = lista => { const m = new Map(); for (const [dt, , v] of lista) if (dt) m.set(dt, (m.get(dt) || 0) + v); return m; };
   const imps = importacoesNoFluxo(d.hoje, d.ate);
-  const impLinhas = imps.map(i => [i.previsao < d.hoje ? null : i.previsao, 1, valorImp(i)]);
+  const impLinhas = imps.map(i => { const dt = dataSaida(i.previsao); return [dt < d.hoje ? null : dt, 1, valorImp(i)]; });
   const pagarTudo = d.pagar.concat(impLinhas);
   const mr = mapa(d.receber), mp = mapa(pagarTudo), mi = mapa(impLinhas);
   const vencImp = impLinhas.filter(r => !r[0]).reduce((s, r) => s + r[2], 0);
@@ -2089,7 +2093,7 @@ function renderProj(el) {
   const fim = p.dias.at(-1) || { saldo: d.saldoHoje, dt: d.ate };
   const semanal = est.horizonte > 62;
   // agrupar por semana (segunda-feira)
-  const semana = s => { const x = parseISO(s); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return iso(x); };
+  const semana = sabadoDa;   // semana de sábado a sexta
   const grupos = new Map();
   for (const x of p.dias) {
     const k = semanal ? semana(x.dt) : x.dt;
@@ -2126,7 +2130,7 @@ function renderProj(el) {
   <div class="grade">
     <div class="card cheio">
       <h2>Saldo projetado</h2>
-      <div class="nota">Saldo de hoje + a receber − a pagar − importações. Boletos pela data em que entram na conta (dia útil seguinte ao pagamento); demais recebimentos e pagamentos pelo vencimento</div>
+      <div class="nota">Saldo de hoje + a receber − a pagar − importações. Boletos pela data em que entram na conta (dia útil seguinte ao pagamento); demais recebimentos pelo vencimento; pagamentos pelo vencimento (fim de semana ou feriado: próximo dia útil)</div>
       <div class="grafico" id="gProj"></div>
     </div>
     <div class="card cheio">
@@ -2159,15 +2163,16 @@ function renderProj(el) {
     </div>` : ''}
     <div class="card cheio">
       <h2>Semana a semana</h2>
+      <div class="nota">Semana de sábado a sexta · saldo no fim = saldo de sexta</div>
       <div class="tabela-wrap"><table>
-        <thead><tr><th>Semana</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Menor saldo</th><th class="n">Saldo no fim da semana</th></tr></thead>
+        <thead><tr><th>Semana</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Menor saldo</th><th class="n">Saldo na sexta</th></tr></thead>
         <tbody>${[...tabSem.values()].map(g => `<tr><td>${ddmm(g.k < d.hoje ? d.hoje : g.k)} a ${ddmmaa(g.fim)}</td><td class="n">${R(g.ent)}</td><td class="n">${R(g.sai - g.imp)}</td>${temArea('importacoes') ? `<td class="n">${g.imp ? R(g.imp) : '—'}</td>` : ''}
           <td class="n ${g.ent - g.sai < 0 ? 'neg' : ''}">${R(g.ent - g.sai)}</td><td class="n ${g.menor < 0 ? 'neg' : ''}">${R(g.menor)}</td><td class="n ${g.saldo < 0 ? 'neg' : ''}"><b>${R(g.saldo)}</b></td></tr>`).join('')}</tbody>
       </table></div>
     </div>
     <div class="card cheio">
       <h2>Dia a dia · próximos 30 dias</h2>
-      <div class="nota">Boleto pago no vencimento entra no dia útil seguinte; vencimento no fim de semana ou feriado é pago no dia útil seguinte e entra no outro. TED e outras formas entram no vencimento${est.inclVencidos ? ' · o 1º dia inclui os títulos já vencidos' : ''}</div>
+      <div class="nota">Boleto pago no vencimento entra no dia útil seguinte; vencimento no fim de semana ou feriado é pago no dia útil seguinte e entra no outro. TED e outras formas entram no vencimento. Pagamentos que vencem no fim de semana ou feriado saem no próximo dia útil${est.inclVencidos ? ' · o 1º dia inclui os títulos já vencidos' : ''}</div>
       <div class="tabela-wrap"><table>
         <thead><tr><th>Dia</th><th class="n">Entradas</th><th class="n">Saídas</th>${temArea('importacoes') ? '<th class="n">Importações</th>' : ''}<th class="n">Resultado</th><th class="n">Saldo no fim do dia</th></tr></thead>
         <tbody>${p.dias.slice(0, 30).map(x => { const dw = parseISO(x.dt).getDay(), fds = dw === 0 || dw === 6, res = x.ent - x.sai;
