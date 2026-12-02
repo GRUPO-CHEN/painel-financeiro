@@ -2782,10 +2782,11 @@ const DUIMP_CAMPOS = [['ii', 'II'], ['ipi', 'IPI'], ['pis', 'PIS'], ['cofins', '
 async function lerDocsDuimp(p) {
   const grupo = doEmbarque(p);
   const m = abrirModal(`<h2>Ler documentos da DUIMP${grupo.length > 1 ? ` · embarque ${esc(p.embarque)} (${grupo.length} processos)` : ''}</h2>
-    <div class="nota" style="margin-bottom:8px">Anexe o <b>extrato da DUIMP/DI</b> e o <b>relatório de despesas do despachante</b> (PDF, pode escolher os dois juntos). A leitura é feita aqui no navegador e nada é gravado antes de você conferir.</div>
+    <div class="nota" style="margin-bottom:8px">Anexe o <b>extrato da DUIMP/DI</b> (o antigo, o novo do Portal Único ou a DI escaneada) e o <b>relatório de despesas do despachante</b>. Courier: o <b>demonstrativo de impostos da DHL</b> faz o papel dos dois. Frete pago à parte (agente de carga, ex.: JF): anexe o demonstrativo no campo 3. Pode escolher vários PDFs juntos em qualquer campo: o tipo é reconhecido sozinho. Nada é gravado antes de você conferir.</div>
     <div class="calc-grade" style="margin-bottom:4px">
-      <label><span>1 · Extrato da DUIMP / DI</span><input type="file" class="dArq" data-tipo="duimp" accept="application/pdf,.pdf"></label>
-      <label><span>2 · Relatório de despesas do despachante</span><input type="file" class="dArq" data-tipo="despesas" accept="application/pdf,.pdf"></label>
+      <label><span>1 · Extrato da DUIMP / DI ou demonstrativo da DHL</span><input type="file" class="dArq" data-tipo="duimp" accept="application/pdf,.pdf" multiple></label>
+      <label><span>2 · Relatório de despesas do despachante</span><input type="file" class="dArq" data-tipo="despesas" accept="application/pdf,.pdf" multiple></label>
+      <label><span>3 · Frete internacional pago à parte (opcional)</span><input type="file" class="dArq" data-tipo="frete" accept="application/pdf,.pdf" multiple></label>
     </div>
     <div class="nota" id="dDocs"></div>
     <div class="nota" id="dMsg" style="margin-top:8px"></div>
@@ -2793,72 +2794,95 @@ async function lerDocsDuimp(p) {
     <div class="rodape"><button class="btn" data-fechar>Fechar</button><button class="btn-pri" id="dGravar" hidden>Gravar</button></div>`);
   m.querySelector('.modal').style.maxWidth = '1180px';
   const msg = t => { m.querySelector('#dMsg').innerHTML = t; };
-  let di = null, rd = null;   // o que já foi lido fica guardado: dá para escolher um documento de cada vez
-  const docs = () => { m.querySelector('#dDocs').innerHTML = `Extrato: ${di ? '<span class="verde">lido (' + esc(di.arquivo) + ')</span>' : '<span class="verm">falta</span>'} · Relatório de despesas: ${rd ? '<span class="verde">lido (' + esc(rd.arquivo) + ')</span>' : '<span class="verm">falta</span>'}`; };
+  let di = null, rd = null, fr = null;   // o que já foi lido fica guardado: dá para escolher um documento de cada vez
+  const docs = () => { m.querySelector('#dDocs').innerHTML = `${di && di.dhl ? 'Demonstrativo DHL' : 'Extrato'}: ${di ? '<span class="verde">lido (' + esc(di.arquivo) + ')</span>' : '<span class="verm">falta</span>'}
+    · Relatório de despesas: ${rd ? '<span class="verde">lido (' + esc(rd.arquivo) + ')</span>' : di && di.dhl ? '<span class="nota">não precisa (DHL)</span>' : '<span class="verm">falta</span>'}
+    · Frete à parte: ${fr ? '<span class="verde">lido (' + esc(fr.arquivo) + ')</span>' : '<span class="nota">não anexado</span>'}`; };
   docs();
   m.querySelectorAll('.dArq').forEach(inp => inp.onchange = async e => {
     const arqs = [...e.target.files]; if (!arqs.length) return;
     m.querySelector('#dRes').innerHTML = ''; m.querySelector('#dGravar').hidden = true;
     try {
-      if (!window.DuimpLeitor) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261130c'); }
+      if (!window.DuimpLeitor || !window.DuimpLeitor.lerDhl) { msg('carregando o leitor…'); await carregarScript('duimp-leitor.js?v=20261202'); }
       const L = window.DuimpLeitor;
       for (const a of arqs) {
         msg(`lendo ${esc(a.name)}…`);
         const doc = await L.lerPdf(a, t => msg(esc(t)));
         const txt = doc.paginas.flatMap(x => x.linhas).join('\n'), tipo = L.tipoDoc(txt);
         if (tipo === 'duimp') di = { ...L.lerExtrato(txt), arquivo: a.name, ocr: doc.paginas.some(x => x.ocr) };
+        else if (tipo === 'dhl') di = { ...L.lerDhl(txt), arquivo: a.name, ocr: doc.paginas.some(x => x.ocr) };
         else if (tipo === 'despesas') rd = { ...L.lerDespesas(doc.paginas), arquivo: a.name };
-        else msg(`não reconheci ${esc(a.name)} (nem extrato da DUIMP/DI, nem relatório de despesas)`);
+        else if (tipo === 'frete') fr = { ...L.lerFrete(doc.paginas), arquivo: a.name };
+        else { docs(); return msg(`não reconheci ${esc(a.name)} (extrato da DUIMP/DI, demonstrativo da DHL, relatório de despesas ou demonstrativo de frete)`); }
       }
       docs();
-      if (di && !rd) return msg('Extrato lido. Agora escolha o <b>relatório de despesas</b> no campo 2 (sem ele, as despesas ficam zeradas).');
       if (!di || !di.adicoes.length) return msg(di ? 'Li o extrato, mas não achei as adições. Confira se é o extrato completo da DUIMP/DI.' : 'Falta o extrato da DUIMP/DI (é dele que saem as adições).');
       const procs = grupo.map(g => ({ id: g.id, fornecedor: g.fornecedor, fob_usd: g.fob_usd, itens: (g.estimativa && g.estimativa.itens) || [] }));
       const casa = L.casarAdicoes(di.adicoes, procs);
-      const st = { di, rd, grupo, ad: di.adicoes.map((a, i) => ({ ...a, proc: casa[i].proc ?? grupo[0].id, icms: casa[i].icms, certeza: casa[i].certeza })),
-        tot: {
+      // extrato novo: sem tributo por item. Usa as alíquotas do item da estimativa (mesmo NCM ou a mais comum, se o item não casou)
+      if (di.novo) {
+        const porNcm = {}; casa.forEach((c, i) => { if (c.aliq) porNcm[di.adicoes[i].ncm] = porNcm[di.adicoes[i].ncm] || c.aliq; });
+        const qualquer = casa.find(c => c.aliq);
+        casa.forEach((c, i) => { if (!c.aliq) c.aliq = porNcm[di.adicoes[i].ncm] || (qualquer && qualquer.aliq) || null; if (c.icms == null && c.aliq) c.icms = c.aliq.icms; });
+      }
+      const st = { di, rd, fr, grupo, ad: di.adicoes.map((a, i) => ({ ...a, proc: casa[i].proc ?? grupo[0].id, icms: a.icms_valor != null ? 0 : casa[i].icms, certeza: di.dhl ? 10 : casa[i].certeza,
+          aliq: di.novo && casa[i].aliq ? { ii: casa[i].aliq.ii, ipi: casa[i].aliq.ipi, pis: casa[i].aliq.pis, cofins: casa[i].aliq.cofins } : a.aliq })),
+        tot: di.dhl ? {
+          ii: di.ii || 0, ipi: 0, pis: 0, cofins: 0, icms: (di.icms || 0) + (di.fecp || 0), siscomex: 0, afrmm: 0, sdas: 0, armazenagem: di.armazenagem || 0,
+          frete_brl: 0, frete_nacional: 0, despachante: di.adm || 0, outras: ['multas', 'inspecao', 'anvisa', 'gru'].reduce((s, k) => s + (di[k] || 0), 0), frete_usd: di.frete_usd || 0 } : {
           ii: rd && rd.ii, ipi: rd && rd.ipi, pis: rd && rd.pis, cofins: rd && rd.cofins,
           icms: (rd && rd.icms) ?? di.icms, siscomex: (rd && rd.siscomex) ?? di.siscomex ?? 0, afrmm: (rd && rd.afrmm) ?? di.afrmm ?? 0,
           sdas: (rd && rd.sdas) || 0, armazenagem: (rd && rd.armazenagem) || 0, frete_brl: (rd && rd.frete_lib) || 0, frete_nacional: (rd && rd.frete_nacional) || 0,
           despachante: rd ? ['emissao', 'adm', 'ted', 'cobranca'].reduce((s, k) => s + (rd[k] || 0), 0) : 0, outras: rd ? ['darf', 'madeira', 'anvisa', 'motoboy'].reduce((s, k) => s + (rd[k] || 0), 0) : 0,
           frete_usd: di.frete_usd || 0 } };
+      if (di.novo) { st.tot.ajustarAoPago = true; for (const k of ['ii', 'ipi', 'pis', 'cofins']) if (st.tot[k] == null && di.pago && di.pago[k] != null) st.tot[k] = di.pago[k]; }
       for (const k of ['ii', 'ipi', 'pis', 'cofins']) if (st.tot[k] == null) st.tot[k] = st.ad.reduce((s, a) => s + (a[k] || 0), 0);
-      msg(`Lido: extrato ${esc(di.numero || '')}${di.ocr ? ' (pela imagem, OCR: confira os números)' : ''}${rd ? ` · relatório de despesas ${esc(rd.rd || '')}` : ' · <span class="verm">sem relatório de despesas: as despesas ficam zeradas (preencha abaixo)</span>'}`);
+      // frete internacional pago à parte (agente de carga): entra no frete internacional em R$ (com IOF e taxas do demonstrativo)
+      if (fr) { st.tot.frete_brl = Math.round(((st.tot.frete_brl || 0) + (fr.total || 0)) * 100) / 100; if (fr.frete_usd) st.tot.frete_usd = fr.frete_usd; }
+      msg(`Lido: ${di.dhl ? 'demonstrativo DHL' : 'extrato'} ${esc(di.numero || '')}${di.novo ? ` (DUIMP nova: ${di.adicoes.length} itens; tributos repartidos pelas alíquotas da estimativa e ajustados ao total pago)` : ''}${di.ocr ? ' (pela imagem, OCR: confira os números)' : ''}${rd ? ` · relatório de despesas ${esc(rd.rd || '')}` : di.dhl ? '' : ' · <span class="verm">sem relatório de despesas: as despesas ficam zeradas (preencha abaixo)</span>'}${fr ? ` · frete à parte ${esc(fr.numero || '')} ${R(fr.total)}` : ''}`);
       desenharDuimp(m, st);
     } catch (err) { msg('<span class="verm">Não consegui ler: ' + esc(err.message) + '</span>'); }
   });
 }
 function desenharDuimp(m, st) {
-  const L = window.DuimpLeitor, { di, rd, grupo, ad, tot } = st;
+  const L = window.DuimpLeitor, { di, rd, fr, grupo, ad, tot } = st;
   const nomeP = id => { const g = grupo.find(x => x.id === Number(id)); return g ? `${g.pedido || ''} · ${g.fornecedor}` : '—'; };
   const v2 = v => v == null ? '' : nf(2).format(v);
   const ok = (a, b, arred) => a == null || b == null ? '' : Math.abs(a - b) < 0.015 ? '<span class="verde">ok</span>'
     : arred && Math.abs(a - b) <= 0.1 ? `<span class="nota">${F2.format(a - b)} de arredondamento (cálculo por adição × valor pago)</span>` : `<span class="verm">difere ${F2.format(a - b)}</span>`;
-  const soma = k => ad.reduce((s, a) => s + (a[k] || 0), 0);
   const r = L.ratear(ad.map(a => ({ ...a, proc: Number(a.proc), icms: a.icms || 0 })), tot);
+  // extrato novo e DHL: os tributos de cada linha são os do rateio (não vêm do documento por item)
+  const calc = (a, i, k) => (di.novo && ['ii', 'ipi', 'pis', 'cofins'].includes(k)) ? r.linhas[i][k] : a[k];
+  const soma = k => ad.reduce((s, a, i) => s + (calc(a, i, k) || 0), 0);
   const ids = grupo.map(g => g.id).filter(id => r.porProc[id]);
   const semAd = grupo.filter(g => !r.porProc[g.id]);
   const nacDe = v => v.ii + v.ipi + v.pis + v.cofins + v.icms + v.siscomex + v.afrmm + v.sdas + v.armazenagem + v.despachante + v.outras + v.frete_brl + v.frete_nacional;
   const totNac = ids.reduce((s, id) => s + nacDe(r.porProc[id]), 0);
   const totRd = rd && rd.total != null ? rd.total + (rd.cobranca || 0) : null;
   const confs = [
-    ...['ii', 'ipi', 'pis', 'cofins'].map(k => [`${k.toUpperCase()} (alíquota × VA) × pago`, ids.reduce((s, id) => s + r.porProc[id][k], 0), rd && rd[k], 1]),
+    ...['ii', 'ipi', 'pis', 'cofins'].map(k => [`${k.toUpperCase()} ${di.novo ? 'rateado' : '(alíquota × VA)'} × pago`, ids.reduce((s, id) => s + r.porProc[id][k], 0), (rd && rd[k]) ?? (di.pago && di.pago[k]) ?? (di.dhl ? tot[k] : null), 1]),
+    ...(di.dhl ? [['Total do demonstrativo DHL (II + ICMS + despesas)', ids.reduce((s, id) => { const v = r.porProc[id]; return s + v.ii + v.icms + v.despachante + v.outras + v.armazenagem; }, 0), di.total]] : []),
+    ...(fr ? [['Frete à parte: itens × total do demonstrativo', fr.itens.reduce((s, x) => s + (x.brl || 0), 0), fr.total]] : []),
     ['Valor aduaneiro (soma das adições × extrato)', soma('va'), di.va_brl], ['Peso líquido (adições × extrato)', soma('peso'), di.peso],
-    ['ICMS calculado × pago', r.icmsCalculado, tot.icms, 1], ['Siscomex extrato × relatório', di.siscomex, rd && rd.siscomex],
+    ...(di.dhl || di.novo ? [['ICMS rateado × pago', ids.reduce((s, id) => s + r.porProc[id].icms, 0), tot.icms]] : [['ICMS calculado × pago', r.icmsCalculado, tot.icms, 1]]), ['Siscomex extrato × relatório', di.siscomex, rd && rd.siscomex],
     ['Total rateado × relatório (com cobrança, sem frete nacional)', totNac - ids.reduce((s, id) => s + r.porProc[id].frete_nacional, 0), totRd, 1],
   ];
   const outroNum = rd && rd.numero_duimp && di.numero && rd.numero_duimp.replace(/\D/g, '') !== di.numero.replace(/\D/g, '');
   m.querySelector('#dRes').innerHTML = `
-    <div class="campos" style="margin:10px 0">${campo('DUIMP / DI', di.numero || '—')}${campo('Registro', di.data || '—')}${campo('Taxa (dólar DUIMP)', di.taxa ? TX(di.taxa) : '—')}
+    <div class="campos" style="margin:10px 0">${campo(di.dhl ? 'DHL (courier)' : 'DUIMP / DI', di.numero || '—')}${campo(di.dhl ? 'Emissão' : 'Registro', di.data || '—')}${campo(di.dhl ? 'Câmbio DHL' : 'Taxa (dólar DUIMP)', di.taxa ? TX(di.taxa) : '—')}
       ${campo('Frete internacional', di.frete_usd ? U(di.frete_usd) : '—')}${campo('VMLE', di.vmle_usd ? U(di.vmle_usd) : '—')}${campo('Valor aduaneiro', di.va_brl ? R(di.va_brl) : '—')}
-      ${rd ? campo('Relatório de despesas', `${rd.rd || ''} · total ${R(rd.total)}${rd.vencimento ? ' · vence ' + rd.vencimento : ''}`) : ''}</div>
+      ${rd ? campo('Relatório de despesas', `${rd.rd || ''} · total ${R(rd.total)}${rd.vencimento ? ' · vence ' + rd.vencimento : ''}`) : ''}
+      ${di.dhl ? campo('Demonstrativo DHL', `total ${R(di.total)}${di.vencimento ? ' · vence ' + di.vencimento : ''}`) : ''}
+      ${fr ? campo('Frete à parte', `${fr.agente ? fr.agente.split(' ')[0] + ' ' : ''}${fr.numero || ''} · ${fr.frete_usd ? U(fr.frete_usd) + ' a ' + TX(fr.taxa) + ' · ' : ''}total ${R(fr.total)}`) : ''}</div>
+    ${di.dhl && fr && di.frete_usd && fr.frete_usd && Math.abs(di.frete_usd - fr.frete_usd) > 0.01 ? `<div class="nota verm" style="margin-bottom:6px">Frete declarado à DHL ${U(di.frete_usd)} × frete cobrado pelo agente ${U(fr.frete_usd)}: gravo o cobrado (${U(fr.frete_usd)}, ${R(fr.total)}).</div>` : ''}
     ${outroNum ? `<div class="nota verm" style="margin-bottom:6px">O relatório de despesas cita a DUIMP ${esc(rd.numero_duimp)} e o extrato é a ${esc(di.numero)}: confira se são do mesmo processo.</div>` : ''}
-    <h2 style="font-size:14px;margin:12px 0 6px">Adições → processo</h2>
+    <h2 style="font-size:14px;margin:12px 0 6px">${di.novo ? 'Itens da DUIMP → processo' : di.dhl ? 'Remessa → processo' : 'Adições → processo'}</h2>
     <div class="tabela-wrap"><table><thead><tr><th>Adição</th><th>Itens</th><th class="n">Peso kg</th><th class="n">VMLD R$</th><th class="n">II</th><th class="n">IPI</th><th class="n">PIS</th><th class="n">COFINS</th><th class="n">ICMS %</th><th>Processo</th></tr></thead><tbody>
       ${ad.map((a, i) => `<tr><td>${esc(a.n)}<div class="nota">${esc(a.ncm || '')}</div></td>
         <td style="max-width:260px"><div class="nota">${esc(a.exportador)}</div>${a.itens.map(x => `${esc(x.codigo)} <span class="nota">× ${F0.format(x.qtd || 0)}</span>`).join(', ') || '—'}<div class="nota">VCMV ${U(a.vcmv)}</div></td>
-        ${['peso', 'va', 'ii', 'ipi', 'pis', 'cofins'].map(k => `<td class="n"><input class="ci n" style="width:92px" data-da="${i}" data-dk="${k}" value="${v2(a[k])}"></td>`).join('')}
-        <td class="n"><input class="ci n" style="width:62px" data-da="${i}" data-dk="icms_pct" value="${a.icms != null ? nf(2).format(a.icms * 100) : ''}"></td>
+        ${['peso', 'va', 'ii', 'ipi', 'pis', 'cofins'].map(k => di.novo && !['peso', 'va'].includes(k) ? `<td class="n">${F2.format(calc(a, i, k) || 0)}</td>`
+          : `<td class="n"><input class="ci n" style="width:92px" data-da="${i}" data-dk="${k}" value="${v2(a[k])}"></td>`).join('')}
+        <td class="n">${a.icms_valor != null ? `<span class="nota">pago ${F2.format(a.icms_valor)}</span>` : `<input class="ci n" style="width:62px" data-da="${i}" data-dk="icms_pct" value="${a.icms != null ? nf(2).format(a.icms * 100) : ''}">`}</td>
         <td><select class="ci" style="min-width:170px" data-da="${i}" data-dk="proc">${grupo.map(g => `<option value="${g.id}" ${Number(a.proc) === g.id ? 'selected' : ''}>${esc(nomeP(g.id))}</option>`).join('')}</select>${a.certeza < 5 ? '<div class="nota verm">confira</div>' : ''}</td></tr>`).join('')}
       <tr style="font-weight:650"><td colspan="2">Soma das adições</td>${['peso', 'va', 'ii', 'ipi', 'pis', 'cofins'].map(k => `<td class="n">${F2.format(soma(k))}</td>`).join('')}<td colspan="2"></td></tr></tbody></table></div>
     <h2 style="font-size:14px;margin:14px 0 6px">Valores pagos (relatório de despesas e extrato)</h2>
@@ -2874,7 +2898,8 @@ function desenharDuimp(m, st) {
     <h2 style="font-size:14px;margin:14px 0 6px">Conferência</h2>
     <div class="tabela-wrap"><table><tbody>${confs.filter(c => c[1] != null && c[2] != null).map(([n, a, b, arred]) => `<tr><td>${n}</td><td class="n">${F2.format(a)}</td><td class="n">${F2.format(b)}</td><td>${ok(a, b, arred)}</td></tr>`).join('')}</tbody></table></div>
     ${semAd.length ? `<div class="nota verm" style="margin-top:6px">Sem adição na DUIMP (não será gravado): ${semAd.map(g => esc(nomeP(g.id))).join(', ')}</div>` : ''}
-    ${ad.some(a => !a.icms) ? '<div class="nota verm" style="margin-top:6px">Há adição sem alíquota de ICMS: informe para ratear o ICMS certo.</div>' : ''}
+    ${ad.some(a => !a.icms && a.icms_valor == null) ? `<div class="nota verm" style="margin-top:6px">Há ${di.novo ? 'item' : 'adição'} sem alíquota de ICMS: informe para ratear o ICMS certo.</div>` : ''}
+    ${di.novo && ad.some(a => !a.aliq || a.aliq.ii == null) ? '<div class="nota verm" style="margin-top:6px">Há item sem alíquota na estimativa: os tributos dele foram repartidos pelo valor aduaneiro. Faça a estimativa do processo para ratear pelas alíquotas.</div>' : ''}
     <label class="chk-fluxo" style="margin-top:12px"><input type="checkbox" id="dConc"> marcar os processos como conferidos e conciliados</label>`;
   const g = m.querySelector('#dGravar');
   g.hidden = false; g.textContent = `Gravar nos ${ids.length} processo(s)`;

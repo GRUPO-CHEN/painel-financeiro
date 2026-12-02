@@ -63,6 +63,10 @@ async function lerPdf(arquivo, aviso) {
   return { nome: arquivo.name, paginas };
 }
 function tipoDoc(texto) {
+  // DHL (courier): demonstrativo de impostos / recibo de liberação alfandegária (impostos e despesas num documento só)
+  if (/RECIBO DE LIBERA[ÇC][ÃA]O ALFANDEG|Duty Invoice/i.test(texto) || (/DHL/i.test(texto) && /IMPOSTO IMPORTA[ÇC][ÃA]O/i.test(texto) && /TOTAL DOCUMENTO/i.test(texto))) return 'dhl';
+  // frete internacional pago à parte (demonstrativo de despesas do agente de carga, ex.: JF Logística)
+  if (/Demonstrativo de Despesas/i.test(texto) && /Frete/i.test(texto) && !/DUIMP|Adi[çc][ãa]o:/i.test(texto)) return 'frete';
   if (/Total das Despesas|Saldo a Receber|Servi[çc]os Prestados|RD\s*n/i.test(texto)) return 'despesas';
   if (/Adi[çc][ãa]o:|EXTRATO DA DECLARA|Declara[çc][ãa]o:|DUIMP/i.test(texto)) return 'duimp';
   return null;
@@ -70,7 +74,8 @@ function tipoDoc(texto) {
 
 // ---------------- extrato da DI / DUIMP ----------------
 function lerExtrato(texto) {
-  const t = texto.replace(/[ \t]+/g, ' ');
+  // o extrato novo (Portal Único) escreve "US $" e "R $"
+  const t = texto.replace(/[ \t]+/g, ' ').replace(/US \$/g, 'US$').replace(/R \$/g, 'R$');
   const m = (re, i = 1) => { const x = t.match(re); return x ? x[i] : null; };
   const d = {
     numero: m(/Declara[çc][ãa]o:?\s*(\d{2}\s*\/?\s*[\d.]{6,}\s*-\s*\d)/i),
@@ -89,6 +94,14 @@ function lerExtrato(texto) {
     adicoes: [],
   };
   if (d.frete_usd == null) d.frete_usd = num(m(new RegExp('\\nFrete:?\\s*DOLAR[^\\n]*?' + V, 'i')));
+  // extrato novo da DUIMP (Portal Único): número, data do registro, peso e os tributos pagos (resumo do despachante)
+  if (!d.numero) d.numero = m(/Extrato da DUIMP\s+(\d{2}BR\d{9,11}-\d)/i);
+  if (!d.data) d.data = m(/(\d{2}\/\d{2}\/\d{4}),?\s*Declara[çc][ãa]o registrada/i);
+  if (d.peso == null) d.peso = num(m(new RegExp('Peso L[ií]quido \\(kg\\):[^\\n]*\\n[^\\n]*?(\\d+,\\d{3,})', 'i')));
+  d.pago = {};
+  for (const [k, re] of [['ii', '\\nII'], ['ipi', '\\nIPI'], ['pis', '\\nPIS'], ['cofins', '\\nCOFINS']]) {
+    const v = num(m(new RegExp(re + '\\.{2,}:?\\s*R\\$\\s*' + V, 'i'))); if (v != null) d.pago[k] = v;
+  }
   if (d.numero) d.numero = d.numero.replace(/\s/g, '');
   // taxa do dólar: se o OCR não pegou a linha de moedas, sai do VMLE ou do frete (R$ ÷ US$)
   if (!d.taxa && d.vmle_usd && d.vmle_brl) d.taxa = Math.round(d.vmle_brl / d.vmle_usd * 10000) / 10000;
@@ -113,7 +126,76 @@ function lerExtrato(texto) {
       ii: ii.valor, ipi: ipi.valor, pis: pis.valor, cofins: cof.valor, aliq: { ii: ii.aliq, ipi: ipi.aliq, pis: pis.aliq, cofins: cof.aliq }, itens,
     });
   }
+  // extrato novo: não tem adição nem tributo por item. Cada item vira uma linha; o valor aduaneiro sai do VMLE (pelo valor)
+  // + frete e seguro (pelo peso), e os tributos são repartidos depois pelas alíquotas da estimativa (ajustados ao total pago)
+  if (!d.adicoes.length && /:\s*Item\s+\d{5}/i.test(t)) {
+    d.novo = true;
+    const blocos = t.split(/Extrato da Duimp[^\n]*?:\s*Item\s+(\d{5})/i);
+    for (let i = 1; i < blocos.length; i += 2) {
+      const c = blocos[i + 1] || '';
+      const depois = (rot, k = 1) => { const x = c.match(new RegExp(rot + '[^\\n]*\\n([^\\n]+)', 'i')); return x ? x[k].trim() : ''; };
+      const pq = depois('Peso l[ií]quido \\(kg\\):').match(new RegExp(V + '\\s+' + V)) || [];
+      const vt = depois('Valor total na condi[çc][ãa]o de venda:').match(new RegExp(V));
+      const det = depois('Detalhamento do Produto:'), cat = depois('C[óo]digo do produto:');
+      const exp = depois('C[óo]digo do Exportador Estrangeiro:').replace(/^\S+\s+-\s+/, '').replace(/\s+\d+$/, '');
+      const desc = det || cat.replace(/^\d+\s+-\s+/, '').replace(/\s+\d+$/, '');
+      d.adicoes.push({ n: blocos[i], novo: true, exportador: exp, ncm: (depois('NCM:').match(/^[\d.]+/) || [''])[0],
+        vcmv: vt ? num(vt[1]) : null, peso: pq[1] ? num(pq[1]) : null, va: null, ii: null, ipi: null, pis: null, cofins: null, aliq: {},
+        itens: [{ qtd: pq[2] ? num(pq[2]) : null, codigo: desc.split(/\s+-\s+/)[0].trim(), descricao: desc }] });
+    }
+    const sv = d.adicoes.reduce((s, a) => s + (a.vcmv || 0), 0), sp = d.adicoes.reduce((s, a) => s + (a.peso || 0), 0);
+    const vmle = d.vmle_brl || 0, fs = Math.max(0, (d.va_brl || 0) - vmle);   // frete + seguro em R$
+    const pv = repartir(vmle, d.adicoes.map(a => a.vcmv || 0)), pf = repartir(fs, d.adicoes.map(a => sp ? (a.peso || 0) : (a.vcmv || 0)));
+    d.adicoes.forEach((a, k) => { a.va = r2(pv[k] + pf[k]); });
+    if (d.peso == null && sp) d.peso = r2(sp);
+  }
   return d;
+}
+
+// ---------------- DHL (courier): demonstrativo de impostos / recibo de liberação alfandegária ----------------
+// Regime simplificado: II (60%) + ICMS, pagos pela DHL, mais as despesas dela. O frete é pago à parte (agente de carga).
+function lerDhl(texto) {
+  const t = texto.replace(/[ \t]+/g, ' ');
+  const m = (re, i = 1) => { const x = t.match(re); return x ? x[i] : null; };
+  const rs = rot => num(m(new RegExp(rot + '[^\\n]*?R\\$\\s*' + V, 'i')));
+  const us = rot => num(m(new RegExp(rot + '[^\\n]*?U\\$\\s*' + V, 'i')));
+  const d = {
+    dhl: true, numero: m(/WB:?\s*(\d{8,})/i), nd: m(/N\.?D\.?:?\s*(\d+)/i), data: m(/EMISS[ÃA]O:?\s*(\d{2}\/\d{2}\/\d{4})/i),
+    vencimento: m(/VENCIMENTO:?\s*(\d{2}\/\d{2}\/\d{4})/i), exportador: (m(/NOME:?\s*([^\n]+?)\s+ORIG/i) || m(/NOME:?\s*([^\n]+)/i) || '').trim(),
+    vmle_brl: rs('VALOR DECLARADO'), vmle_usd: us('VALOR DECLARADO'), frete_brl: rs('VALOR DE FRETE'), frete_usd: us('VALOR DE FRETE'),
+    va_brl: rs('VALOR ADUANEIRO'), va_usd: us('VALOR ADUANEIRO'),
+    ii: rs('IMPOSTO IMPORTA[ÇC][ÃA]O'), ii_aliq: num(m(/IMPOSTO IMPORTA[ÇC][ÃA]O\s*\(([\d.,]+)%\)/i)?.replace('.', ',')),
+    icms: rs('ICMS\\s*\\/?\\s*GNRE') ?? rs('\\bICMS'), fecp: rs('DARJ\\s*\\/\\s*FECP'), adm: rs('SERVI[ÇC]OS ADMINISTRATIVOS'),
+    multas: rs('MULTAS'), inspecao: rs('INSPE[ÇC][ÃA]O ALFANDEG'), armazenagem: rs('ARMAZENAGEM'), anvisa: rs('VALOR ANVISA'), gru: rs('VALOR GRU'),
+    taxa: num(m(/C[ÂA]MBIO:?\s*(\d+[.,]\d{3,})/i)?.replace('.', ',')), total: rs('TOTAL DOCUMENTO'),
+    peso: num(m(/PESO:?\s*\d+\s*\/\s*([\d.,]+)/i)?.replace('.', ',')),
+  };
+  if (d.ii_aliq != null) d.ii_aliq /= 100;
+  if (d.numero) d.numero = 'AWB ' + d.numero;
+  // uma "adição" só: a remessa inteira (ICMS e II como pagos)
+  d.adicoes = [{ n: 'DHL', exportador: d.exportador, ncm: '', vcmv: d.vmle_usd, peso: d.peso, va: d.va_brl, ii: d.ii || 0, ipi: 0, pis: 0, cofins: 0,
+    icms_valor: (d.icms || 0) + (d.fecp || 0), aliq: {}, itens: [] }];
+  d.siscomex = 0; d.afrmm = 0;
+  return d;
+}
+
+// ---------------- frete internacional pago à parte (demonstrativo do agente de carga) ----------------
+function lerFrete(paginas) {
+  const linhas = paginas.flatMap(p => p.linhas).map(l => l.replace(/(\d)\s+([,.])\s+(\d)/g, '$1$2$3'));   // "178 , 20" → "178,20"
+  const todo = linhas.join('\n');
+  const m = (re, i = 1) => { const x = todo.match(re); return x ? x[i] : null; };
+  const itens = [];
+  for (const l of linhas) {
+    const x = l.match(new RegExp('^(.+?)\\s+(USD|EUR|BRL|R\\$)\\s+' + V + '\\s+(\\d+,\\d+)\\s+' + V + '$', 'i'));
+    if (x) itens.push({ desc: x[1].trim(), moeda: x[2].toUpperCase(), valor: num(x[3]), taxa: num(x[4]), brl: num(x[5]) });
+  }
+  const fr = itens.filter(x => /frete|freight/i.test(x.desc) && x.moeda !== 'BRL');
+  return {
+    agente: (linhas.find(l => /Log[íi]stica|Logistics|Cargo/i.test(l)) || '').trim(), numero: m(/Demonstrativo de Despesas\s+(\S+)/i),
+    referencia: m(/Refer[êe]ncia\s+(\S+)/i), data: m(/\bData\s+(\d{2}\/\d{2}\/\d{4})/i), vencimento: m(/Vencimento\s+(\d{2}\/\d{2}\/\d{4})/i),
+    itens, frete_usd: fr.length ? r2(fr.reduce((s, x) => s + x.valor, 0)) : null, taxa: fr.length ? fr[0].taxa : null,
+    total: num(m(new RegExp('Total\\s*(?:BRL|R\\$)\\s*' + V, 'i'))) ?? r2(itens.reduce((s, x) => s + (x.brl || 0), 0)),
+  };
 }
 
 // ---------------- relatório de despesas do despachante ----------------
@@ -170,7 +252,8 @@ function casarAdicoes(adicoes, procs) {
     const aliqs = melhor && procs.find(p => p.id === melhor.proc) ? procs.find(p => p.id === melhor.proc).itens.map(x => x.aliq && x.aliq.icms).filter(x => x != null) : [];
     const icms = melhor && melhor.itemRef && melhor.itemRef.aliq && melhor.itemRef.aliq.icms != null ? melhor.itemRef.aliq.icms
       : (aliqs.length ? aliqs.sort((x, y) => aliqs.filter(v => v === y).length - aliqs.filter(v => v === x).length)[0] : null);
-    return { proc: melhor ? melhor.proc : null, certeza: melhor ? melhor.pts : 0, icms };
+    const aliq = melhor && melhor.itemRef && melhor.itemRef.aliq ? melhor.itemRef.aliq : null;
+    return { proc: melhor ? melhor.proc : null, certeza: melhor ? melhor.pts : 0, icms, aliq };
   });
 }
 
@@ -201,9 +284,15 @@ function ratear(ad, tot) {
   const bases = ad.map((a, i) => { const al = a.icms || 0; return al < 1 ? r2((a.va + a.ii + a.ipi + a.pis + a.cofins + sisc[i] + afr[i]) / (1 - al)) : 0; });
   const icmsCalc = ad.map((a, i) => bases[i] * (a.icms || 0));
   const somaCalc = icmsCalc.reduce((s, x) => s + x, 0);
-  const icms = icmsCalc.map(r2);   // ICMS de cada adição pela base "por dentro" (a conferência mostra a diferença para o pago)
+  // ICMS de cada adição pela base "por dentro" (a conferência mostra a diferença para o pago); DHL: o ICMS pago, como veio
+  const icms = icmsCalc.map((v, i) => ad[i].icms_valor != null ? r2(ad[i].icms_valor) : r2(v));
   const pBase = bases.some(x => x) ? bases : vas;
   const fed = Object.fromEntries(['ii', 'ipi', 'pis', 'cofins'].map(k => [k, ad.map(a => a[k] || 0)]));
+  // extrato novo: o tributo por item é estimado (alíquota × VA); reparte o total pago na mesma proporção, sem perder centavo
+  if (tot.ajustarAoPago) {
+    for (const k of ['ii', 'ipi', 'pis', 'cofins']) if (tot[k] != null) { const pesos = fed[k].some(x => x) ? fed[k] : vas; fed[k] = repartir(tot[k], pesos); }
+    if (tot.icms != null) { const v = repartir(tot.icms, icmsCalc.some(x => x) ? icmsCalc : vas); v.forEach((x, i) => { icms[i] = x; }); }
+  }
   const lin = ad.map((a, i) => ({ proc: a.proc, ii: fed.ii[i], ipi: fed.ipi[i], pis: fed.pis[i], cofins: fed.cofins[i], siscomex: sisc[i], afrmm: afr[i], icms: icms[i], base_icms: bases[i] }));
   for (const [k, pesos] of [['sdas', pBase], ['armazenagem', pBase], ['despachante', pBase], ['outras', pBase], ['frete_brl', pPeso], ['frete_nacional', pPeso], ['frete_usd', pPeso]]) {
     const v = repartir(tot[k], pesos); lin.forEach((l, i) => { l[k] = v[i]; });
@@ -216,7 +305,7 @@ function ratear(ad, tot) {
   return { linhas: lin, porProc, icmsCalculado: r2(somaCalc), basesIcms: bases };
 }
 
-const API = { lerPdf, linhasDosItens, tipoDoc, lerExtrato, lerDespesas, casarAdicoes, ratear, repartir, mesmoCodigo, num };
+const API = { lerPdf, linhasDosItens, tipoDoc, lerExtrato, lerDhl, lerFrete, lerDespesas, casarAdicoes, ratear, repartir, mesmoCodigo, num };
 g.DuimpLeitor = API;
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);
