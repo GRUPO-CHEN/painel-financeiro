@@ -494,18 +494,23 @@ async function carregarErp(procs) {
 const erpDe = p => est.erp && est.erp[chaveErp(p)];
 
 // ---- Estimado × pago (ERP) × a pagar, por título do ERP (processos com o mesmo pedido contam juntos)
-// câmbio = conta 20.02.12 · frete nacional = 20.02.05 · numerário = as demais 20.02 (impostos, despachante, armazenagem…)
+// câmbio = conta 20.02.12 · fretes das compras importadas (aéreo, marítimo e rodoviário) = 20.02.05 · numerário = as demais 20.02 (impostos, despachante, armazenagem…)
 const CAT_ERP = [
   { k: 'cambio', nome: 'Câmbio (mercadoria)', conta: c => c === '20.02.12' },
   { k: 'num', nome: 'Numerário (impostos e despesas)', conta: c => c !== '20.02.12' && c !== '20.02.05' },
-  { k: 'frete', nome: 'Frete nacional', conta: c => c === '20.02.05' },
+  { k: 'frete', nome: 'Fretes (internacional e nacional)', conta: c => c === '20.02.05' },
 ];
 function comparativo(p) {
   const g = mesmoTitulo(p), erp = erpDe(p), linhas = (erp && erp.linhas) || [];
   const estDe = x => (x.estimativa && x.estimativa.resultado) || null;
   const temEst = g.some(estDe);
   const e = { cambio: 0, num: 0, frete: 0 };
-  for (const x of g) { const r = estDe(x); if (r) { e.cambio += nz(r.cambio_brl); e.frete += nz(r.frete_nacional); e.num += nz(r.numerario) - nz(r.frete_nacional); } }
+  // conta 20.02.05 = fretes das compras importadas. O frete internacional só está nela quando foi pago à parte (ex.: agente de carga);
+  // quando o despachante pagou junto, ele está no numerário (20.02.01). Sinal: o ERP tem na 20.02.05 bem mais que o frete nacional.
+  let fNac = 0, fInt = 0; for (const x of g) { const r = estDe(x); if (r) { fNac += nz(r.frete_nacional); fInt += nz(r.frete_brl); } }
+  const erpFretes = linhas.filter(l => l.conta === '20.02.05').reduce((s, l) => s + nz(l.valor), 0);
+  const intAParte = fInt > 0 && erpFretes > fNac + fInt * 0.5;
+  for (const x of g) { const r = estDe(x); if (r) { const fr = nz(r.frete_nacional) + (intAParte ? nz(r.frete_brl) : 0); e.cambio += nz(r.cambio_brl); e.frete += fr; e.num += nz(r.numerario) - fr; } }
   // o que o processo ainda tem em aberto e o ERP não tem (câmbio a fechar; numerário previsto antes do título existir)
   let camAb = 0, numAb = 0, semTaxa = false, camPagoMod = 0; const camPagoPor = {};
   for (const x of g) for (const c of pagamentosDe(x)) {
@@ -2932,11 +2937,11 @@ function desenharDuimp(m, st) {
 }
 
 // ======================= Conciliar pagamentos do ERP (título 200 + pedido) com os processos do embarque =======================
-// 20.02.01 numerários → pela nacionalização de cada processo (sem o frete nacional) · 20.02.05 frete nacional → pelo frete nacional
+// 20.02.01 numerários → pela nacionalização de cada processo (sem os fretes) · 20.02.05 fretes (aéreo, marítimo e rodoviário) → pelos fretes de cada processo
 // 20.02.12 câmbio → não é rateado aqui (fica nas parcelas de câmbio). As parcelas gravadas ficam fora do fluxo: o título já está no contas a pagar do ERP.
 const OBS_ERP = 'ERP título';
 const OBS_SALDO = 'Saldo previsto (falta lançar no ERP)';
-const CONTA_ERP = { '20.02.01': 'numerários', '20.02.05': 'frete nacional', '20.02.12': 'câmbio' };
+const CONTA_ERP = { '20.02.01': 'numerários', '20.02.05': 'fretes', '20.02.12': 'câmbio' };
 function repartirCent(total, pesos) {
   const t = Math.round((total || 0) * 100), s = pesos.reduce((a, b) => a + b, 0);
   if (!t) return pesos.map(() => 0);
@@ -2965,8 +2970,15 @@ async function conciliarErp(p) {
   if (!parc.length) return msg(`Nenhum título encontrado no ERP para ${[...new Set(grupo.map(g => '200' + String(g.pedido || '').replace(/\D/g, '')))].join(', ')} (contas 20.02). Confira se o título foi lançado com o número 200 + pedido.`);
   const nac = g => NAC.reduce((s, [k]) => s + nz(g[k]), 0);
   const semNac = grupo.filter(g => !nac(g));
-  const pesoNum = g => nac(g) - nz(g.frete_nacional) || nz(g.estimativa && g.estimativa.resultado && g.estimativa.resultado.numerario) || nz(g.fob_usd);
-  const pesoFrete = g => nz(g.frete_nacional) || pesoNum(g);
+  // 20.02.05 = fretes das compras importadas (internacional e nacional): reparte pelos fretes; o numerário, pelo resto da nacionalização
+  const estR = g => (g.estimativa && g.estimativa.resultado) || {};
+  // o frete internacional só sai do numerário quando foi pago à parte (a 20.02.05 do ERP tem bem mais que o frete nacional)
+  const erpFretes = parc.filter(x => x.conta === '20.02.05').reduce((s, x) => s + x.valor, 0);
+  const fNacG = grupo.reduce((s, g) => s + (nz(g.frete_nacional) || nz(estR(g).frete_nacional)), 0), fIntG = grupo.reduce((s, g) => s + (nz(g.frete_brl) || nz(estR(g).frete_brl)), 0);
+  const intAParte = fIntG > 0 && erpFretes > fNacG + fIntG * 0.5;
+  const fretesSo = (g, est) => { const r = est ? estR(g) : g; return nz(r.frete_nacional) + (intAParte ? nz(r.frete_brl) : 0); };
+  const pesoNum = g => nac(g) - fretesSo(g) || nz(estR(g).numerario) - fretesSo(g, true) || nz(g.fob_usd);
+  const pesoFrete = g => fretesSo(g) || fretesSo(g, true) || pesoNum(g);
   const linhas = parc.map(x => {
     const tipo = x.conta === '20.02.12' ? 'cambio' : x.conta === '20.02.05' ? 'frete' : 'num';
     const partes = tipo === 'cambio' ? grupo.map(() => 0) : repartirCent(x.valor, grupo.map(tipo === 'frete' ? pesoFrete : pesoNum));
@@ -2988,7 +3000,7 @@ async function conciliarErp(p) {
     return pagamentosDe(g).filter(c => !ehCambio(c) && (man.includes(c) || (!c.pago && (String(c.observacao || '').startsWith(OBS_NUM_EST) || String(c.observacao || '').startsWith(OBS_SALDO))) || String(c.observacao || '').startsWith(OBS_ERP))); };
   const qtdManuais = manuais.reduce((s, x) => s + x.size, 0);
   const nomeG = g => `${g.pedido || ''} · ${g.fornecedor}`;
-  msg(`${linhas.length} parcela(s) do título ${esc([...new Set(linhas.map(l => l.titulo))].join(', '))} no ERP. Numerários repartidos pela nacionalização de cada processo (sem o frete nacional); frete nacional pelo frete nacional de cada um.`);
+  msg(`${linhas.length} parcela(s) do título ${esc([...new Set(linhas.map(l => l.titulo))].join(', '))} no ERP. Numerários repartidos pela nacionalização de cada processo (sem os fretes); fretes (conta 20.02.05: aéreo, marítimo e rodoviário) pelos fretes de cada um.`);
   m.querySelector('#ceRes').innerHTML = `
     <div class="tabela-wrap" style="margin-top:10px"><table><thead><tr><th>Parcela</th><th>Fornecedor</th><th>Conta</th><th>Vencimento</th><th class="n">Valor</th><th>Situação</th>${grupo.map(g => `<th class="n">${esc(nomeG(g))}</th>`).join('')}</tr></thead><tbody>
       ${linhas.map(l => `<tr><td>${esc(l.titulo)}/${esc(l.parcela)}</td><td>${esc(l.nome || '')}</td><td>${esc(l.conta)} <span class="nota">${CONTA_ERP[l.conta] || ''}</span></td>
