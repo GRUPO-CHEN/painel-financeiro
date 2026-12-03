@@ -143,14 +143,14 @@ function posicionar(x) {
 }
 
 // ---------------- desenho ----------------
-function marcadores(ctx, itens, proj, raio) {
-  // espalha quem cai no mesmo lugar (em espiral) para todos os números ficarem visíveis
+// base(it) = ponto [x, y] no desenho; quem cai no mesmo lugar é espalhado em espiral para todos os números ficarem visíveis
+function marcadores(ctx, itens, base, raio) {
   const ocup = [];
   for (const it of itens) {
-    let [x, y] = proj([it.pos.lon, it.pos.lat]);
-    for (let n = 0, ang = 0, r = 0; ocup.some(o => Math.hypot(o[0] - x, o[1] - y) < raio * 2.05) && n < 60; n++) {
+    const [x0, y0] = base(it); let x = x0, y = y0;
+    for (let n = 0, ang = 0, r = 0; ocup.some(o => Math.hypot(o[0] - x, o[1] - y) < raio * 2.05) && n < 80; n++) {
       if (n % 6 === 0) r += raio * 2.1; ang += Math.PI / 3 + 0.35;
-      const [x0, y0] = proj([it.pos.lon, it.pos.lat]); x = x0 + Math.cos(ang) * r; y = y0 + Math.sin(ang) * r;
+      x = x0 + Math.cos(ang) * r; y = y0 + Math.sin(ang) * r;
     }
     ocup.push([x, y]); it.xy = [x, y];
   }
@@ -162,68 +162,76 @@ function marcadores(ctx, itens, proj, raio) {
     ctx.fillText(String(it.n), x, y + raio * 0.06);
   }
 }
-function rotulo(ctx, txt, x, y, tam, cor, alinhar) {
-  ctx.font = `600 ${tam}px Helvetica, Arial, sans-serif`; ctx.textAlign = alinhar || 'left'; ctx.textBaseline = 'middle';
-  ctx.lineWidth = tam * 0.28; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(txt, x, y); ctx.fillStyle = cor || '#333'; ctx.fillText(txt, x, y);
+function rotulo(ctx, txt, x, y, tam, cor, alinhar, peso) {
+  ctx.font = `${peso || 600} ${tam}px Helvetica, Arial, sans-serif`; ctx.textAlign = alinhar || 'left'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = tam * 0.28; ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.strokeText(txt, x, y); ctx.fillStyle = cor || '#333'; ctx.fillText(txt, x, y);
 }
-function desenharMundo(itens) {
-  const d3 = g.d3, W = 2600, H = 1060;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  const proj = d3.geoEquirectangular().fitExtent([[0, 0], [W, H]], { type: 'MultiPoint', coordinates: [[-78, -42], [152, 52]] });
-  const path = d3.geoPath(proj, ctx);
-  ctx.fillStyle = '#e8f1fa'; ctx.fillRect(0, 0, W, H);
-  const destaque = new Set(['156', '158', '344', '076']);   // China, Taiwan, Hong Kong, Brasil
-  for (const f of MUNDO.features) { ctx.beginPath(); path(f); ctx.fillStyle = destaque.has(String(f.id)) ? '#d9dee8' : '#f4f2ee'; ctx.fill(); ctx.lineWidth = 0.8; ctx.strokeStyle = '#b9c0cc'; ctx.stroke(); }
-  // rotas de quem está a caminho
-  ctx.setLineDash([10, 9]); ctx.lineWidth = 2.4;
-  const feitas = new Set();
-  for (const it of itens.filter(i => i.k === 'transito')) {
-    const pts = rota(it.saida, it.dest, it.aereo), chave = pts.map(p => p.join(',')).join('|'); if (feitas.has(chave)) continue; feitas.add(chave);
-    ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = proj([p[1], p[0]]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
-    ctx.strokeStyle = it.aereo ? 'rgba(44,111,187,.45)' : 'rgba(31,78,180,.35)'; ctx.stroke();
+const bonito = s => String(s || '').replace(/\b\w/g, c => c.toUpperCase());
+const NO_BRASIL = ['chegou', 'rota_sp', 'entregue'];
+// três partes: São Paulo ampliado (esquerda) · travessia encurtada (meio) · China e Taiwan ampliados (direita)
+function desenharMapa(itens) {
+  const d3 = g.d3, W = 2600, H = 1300, ctx0 = document.createElement('canvas');
+  ctx0.width = W; ctx0.height = H; const ctx = ctx0.getContext('2d');
+  const BR = [0, 800], MAR = [800, 1330], CN = [1330, W];
+  const MAR_COR = '#e3eef9', TERRA = '#f4f2ee', TERRA_DEST = '#dfe4ee', BORDA = '#b5bdca';
+  ctx.fillStyle = MAR_COR; ctx.fillRect(0, 0, W, H);
+  const painel = (faixa, proj, destaque) => {
+    const path = d3.geoPath(proj, ctx);
+    ctx.save(); ctx.beginPath(); ctx.rect(faixa[0], 0, faixa[1] - faixa[0], H); ctx.clip();
+    for (const f of MUNDO.features) { ctx.beginPath(); path(f); ctx.fillStyle = destaque.has(String(f.id)) ? TERRA_DEST : TERRA; ctx.fill(); ctx.lineWidth = 1.4; ctx.strokeStyle = BORDA; ctx.stroke(); }
+    ctx.restore();
+  };
+  const mp = (lon0, lat0, lon1, lat1) => ({ type: 'MultiPoint', coordinates: [[lon0, lat0], [lon1, lat1]] });
+  const pCN = d3.geoMercator().fitExtent([[CN[0] + 30, 40], [CN[1] - 30, H - 40]], mp(104.5, 20.5, 123.5, 41.5));
+  const pBR = d3.geoMercator().fitExtent([[BR[0] + 40, 110], [BR[1] - 40, H - 40]], mp(-47.05, -24.2, -45.95, -23.2));
+  painel(CN, pCN, new Set(['156', '158', '344']));
+  painel(BR, pBR, new Set(['076']));
+  // faixa do meio: a travessia, encurtada
+  const grad = ctx.createLinearGradient(MAR[0], 0, MAR[1], 0); grad.addColorStop(0, '#d6e6f6'); grad.addColorStop(0.5, '#cfe1f4'); grad.addColorStop(1, '#d6e6f6');
+  ctx.fillStyle = grad; ctx.fillRect(MAR[0], 0, MAR[1] - MAR[0], H);
+  ctx.strokeStyle = '#9fb6cf'; ctx.lineWidth = 2; ctx.setLineDash([]);
+  for (const x of [MAR[0], MAR[1]]) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  rotulo(ctx, 'TRAVESSIA', (MAR[0] + MAR[1]) / 2, 52, 30, '#4d6d91', 'center', 700);
+  rotulo(ctx, '(distância encurtada: vale a proporção das datas)', (MAR[0] + MAR[1]) / 2, 88, 19, '#5f7a99', 'center', 400);
+  const PT = { santos: pBR([-46.3, -23.96]), gru: pBR([-46.47, -23.43]), fx: pBR([FEROMAX.lon, FEROMAX.lat]) };
+  const raias = { aereo: { y: H * 0.34, nome: 'Aéreo / courier → Guarulhos', fim: PT.gru }, mar: { y: H * 0.66, nome: 'Marítimo (Cabo da Boa Esperança) → Santos', fim: PT.santos } };
+  const L = MAR[1] - MAR[0], xDe = t => MAR[1] - 30 - t * (L - 60);
+  for (const r of Object.values(raias)) {
+    ctx.setLineDash([16, 11]); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(31,78,180,.55)';
+    ctx.beginPath(); ctx.moveTo(MAR[1] + 60, r.y); ctx.lineTo(MAR[0], r.y); ctx.lineTo(r.fim[0], r.fim[1]); ctx.stroke(); ctx.setLineDash([]);
+    rotulo(ctx, r.nome, (MAR[0] + MAR[1]) / 2, r.y - 46, 21, '#1f4eb4', 'center');
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) { const x = xDe(t); ctx.beginPath(); ctx.moveTo(x, r.y - 9); ctx.lineTo(x, r.y + 9); ctx.lineWidth = 2.5; ctx.strokeStyle = '#7f97b5'; ctx.stroke();
+      rotulo(ctx, t === 0 ? 'embarque' : t === 1 ? 'chegada' : `${t * 100}%`, x, r.y + 32, 17, '#5f7a99', 'center', 500); }
   }
-  ctx.setLineDash([]);
-  // lugares de referência
-  for (const [nome, lat, lon] of [['Santos', -23.96, -46.3], ['Guarulhos', -23.43, -46.47]]) {
-    const [x, y] = proj([lon, lat]); ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fillStyle = '#1f4eb4'; ctx.fill();
-  }
-  rotulo(ctx, 'Santos · Guarulhos · Feromax:', ...proj([-74, -34]), 24, '#1f4eb4');
-  rotulo(ctx, 'detalhe abaixo do mapa', proj([-74, -34])[0], proj([-74, -34])[1] + 30, 24, '#1f4eb4');
-  rotulo(ctx, 'TAIWAN', proj([121, 23.7])[0] + 34, proj([121, 23.7])[1] + 6, 22, '#8a93a3');
-  rotulo(ctx, 'CHINA', ...proj([104, 35]), 34, '#8a93a3', 'center');
-  rotulo(ctx, 'BRASIL', ...proj([-53, -10]), 34, '#8a93a3', 'center');
-  rotulo(ctx, 'Oceano Índico', ...proj([78, -22]), 26, '#9fb3c8', 'center');
-  rotulo(ctx, 'Oceano Atlântico', ...proj([-20, -18]), 26, '#9fb3c8', 'center');
-  // quem já está no Brasil aparece no detalhe; aqui só um resumo no lugar
-  const noMundo = itens.filter(i => !['chegou', 'rota_sp', 'entregue'].includes(i.k));
-  marcadores(ctx, noMundo, proj, 17);
-  const noBr = itens.length - noMundo.length;
-  if (noBr) {   // quantos já estão no Brasil (o número de cada um aparece no detalhe)
-    const [x, y] = proj([-46.4, -23.7]), t = `${noBr} no Brasil`; ctx.font = 'bold 24px Helvetica, Arial'; const w = ctx.measureText(t).width + 26;
-    ctx.beginPath(); ctx.roundRect(x - w / 2, y - 17, w, 34, 17); ctx.fillStyle = '#e2621b'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, x, y + 1);
-  }
-  return { url: cv.toDataURL('image/jpeg', 0.9), w: W, h: H };
-}
-function desenharSP(itens) {
-  const d3 = g.d3, W = 1100, H = 850;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  const proj = d3.geoMercator().fitExtent([[30, 30], [W - 30, H - 30]], { type: 'MultiPoint', coordinates: [[-46.85, -24.08], [-46.2, -23.32]] });
-  const path = d3.geoPath(proj, ctx);
-  ctx.fillStyle = '#e8f1fa'; ctx.fillRect(0, 0, W, H);
-  for (const f of MUNDO.features) { if (String(f.id) !== '076') continue; ctx.beginPath(); path(f); ctx.fillStyle = '#f4f2ee'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#b9c0cc'; ctx.stroke(); }
-  const P = { santos: [-46.3, -23.96], gru: [-46.47, -23.43], fx: [FEROMAX.lon, FEROMAX.lat] };
-  ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(47,143,91,.45)'; ctx.setLineDash([14, 10]);
-  for (const o of [P.santos, P.gru]) { ctx.beginPath(); ctx.moveTo(...proj(o)); ctx.lineTo(...proj(P.fx)); ctx.stroke(); }
-  ctx.setLineDash([]);
-  for (const [k, nome, dx, dy, al] of [['santos', 'Porto de Santos', 30, 26, 'left'], ['gru', 'Aeroporto de Guarulhos', 30, -26, 'left'], ['fx', 'Feromax · Rua Paraupava, 108', -95, 0, 'right']]) {
-    const [x, y] = proj(P[k]); ctx.beginPath(); ctx.arc(x, y, 11, 0, Math.PI * 2); ctx.fillStyle = k === 'fx' ? '#1f4eb4' : '#55606f'; ctx.fill();
+  // rótulos dos países e lugares
+  rotulo(ctx, 'CHINA', ...pCN([111.5, 34.5]), 64, '#9aa3b2', 'center', 700);
+  rotulo(ctx, 'TAIWAN', pCN([121, 23.6])[0] + 70, pCN([121, 23.6])[1], 30, '#9aa3b2', 'left', 700);
+  rotulo(ctx, 'BRASIL · São Paulo', (BR[0] + BR[1]) / 2, 52, 38, '#7f8898', 'center', 700);
+  for (const [k, nome, dx, dy, al] of [['santos', 'Porto de Santos', 26, 30, 'left'], ['gru', 'Aeroporto de Guarulhos', 26, -30, 'left'], ['fx', 'Feromax', -125, -14, 'right']]) {
+    const [x, y] = PT[k]; ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.fillStyle = k === 'fx' ? '#1f4eb4' : '#55606f'; ctx.fill();
     rotulo(ctx, nome, x + dx, y + dy, 28, k === 'fx' ? '#1f4eb4' : '#333', al);
   }
-  marcadores(ctx, itens.filter(i => ['chegou', 'rota_sp', 'entregue'].includes(i.k)), proj, 22);
-  return { url: cv.toDataURL('image/jpeg', 0.9), w: W, h: H };
+  rotulo(ctx, 'Rua Paraupava, 108', PT.fx[0] - 125, PT.fx[1] + 16, 20, '#1f4eb4', 'right', 500);
+  ctx.setLineDash([12, 9]); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(47,143,91,.5)';
+  for (const o of [PT.santos, PT.gru]) { ctx.beginPath(); ctx.moveTo(...o); ctx.lineTo(...PT.fx); ctx.stroke(); }
+  ctx.setLineDash([]);
+  // cidades e portos da China / Taiwan usados pelos processos
+  const dentroCN = p => p.lon > 100 && p.lon < 126 && p.lat > 17 && p.lat < 44;
+  const lugares = new Map();
+  for (const it of itens) if (['producao', 'porto'].includes(it.k)) { const l = it.k === 'porto' ? it.saida : it.fabrica; if (l && l.nome && dentroCN(l) && !l.aprox) lugares.set(l.nome, l); }
+  for (const l of lugares.values()) { const [x, y] = pCN([l.lon, l.lat]); ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fillStyle = '#6b7485'; ctx.fill(); rotulo(ctx, bonito(l.nome), x - 34, y + 30, 22, '#4a5363', 'right', 600); }
+  // fora da China/Taiwan (EUA, Europa…): um quadro no alto da travessia
+  const fora = itens.filter(it => ['producao', 'porto'].includes(it.k) && !dentroCN(it.pos));
+  if (fora.length) rotulo(ctx, 'Outros países: ' + [...new Set(fora.map(it => bonito((it.k === 'porto' ? it.saida : it.fabrica).nome || it.forn.pais || '')))].join(', '), (MAR[0] + MAR[1]) / 2, 140, 18, '#5f7a99', 'center', 500);
+  // marcadores
+  const ondeX = it => {
+    if (NO_BRASIL.includes(it.k)) return pBR([it.pos.lon, it.pos.lat]);
+    if (it.k === 'transito') { const r = it.aereo ? raias.aereo : raias.mar; return [xDe(it.t), r.y]; }
+    if (!dentroCN(it.pos)) return [(MAR[0] + MAR[1]) / 2, 185];
+    return pCN([it.pos.lon, it.pos.lat]);
+  };
+  marcadores(ctx, itens, ondeX, 21);
+  return { url: ctx0.toDataURL('image/jpeg', 0.9), w: W, h: H };
 }
 
 // ---------------- PDF ----------------
@@ -235,7 +243,7 @@ async function gerarPdf(lista, op) {
   const itens = lista.map(x => ({ ...x, ...posicionar({ ...x, hoje }) }))
     .sort((a, b) => chegada(a).localeCompare(chegada(b)) || a.p.id - b.p.id);
   itens.forEach((it, i) => { it.n = i + 1; });
-  const imgMundo = desenharMundo(itens), imgSP = desenharSP(itens);
+  const img = desenharMapa(itens);
   const doc = new g.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), AZUL = [31, 78, 180];
   const cab = () => {
@@ -245,26 +253,24 @@ async function gerarPdf(lista, op) {
     doc.setDrawColor(...AZUL); doc.setLineWidth(0.4); doc.line(10, 19, W - 10, 19);
   };
   cab();
-  const mw = W - 20, mh = mw * imgMundo.h / imgMundo.w;
-  doc.addImage(imgMundo.url, 'JPEG', 10, 22, mw, mh);
+  const mw = W - 20, mh = mw * img.h / img.w;
+  doc.addImage(img.url, 'JPEG', 10, 22, mw, mh);
   doc.setDrawColor(200); doc.setLineWidth(0.2); doc.rect(10, 22, mw, mh);
-  const y0 = 22 + mh + 4, ih = Math.min(60, H - 12 - y0), iw = ih * imgSP.w / imgSP.h;
-  {
-    doc.addImage(imgSP.url, 'JPEG', 10, y0, iw, ih); doc.rect(10, y0, iw, ih);
-    // legenda e contagem
-    let x = 10 + iw + 8, y = y0 + 3;
+  {   // legenda e contagem, embaixo do mapa
+    let x = 10, y = 22 + mh + 6;
     doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(30); doc.text('Onde está cada importação', x, y); y += 5;
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8);
-    for (const [k, e] of Object.entries(ETAPAS)) {
-      const n = itens.filter(i => i.k === k).length; if (!n && k === 'entregue') continue;
-      const c = e.cor.match(/\w\w/g).map(h => parseInt(h, 16)); doc.setFillColor(...c); doc.circle(x + 1.5, y - 1, 1.6, 'F');
-      doc.setTextColor(40); doc.text(`${e.nome}: ${n}`, x + 5, y); y += 4.6;
-    }
+    const et = Object.entries(ETAPAS).filter(([k]) => k !== 'entregue' || itens.some(i => i.k === k));
+    et.forEach(([k, e], i) => {
+      const n = itens.filter(it => it.k === k).length, cx = x + (i % 3) * 62, cy = y + Math.floor(i / 3) * 5;
+      const c = e.cor.match(/\w\w/g).map(h => parseInt(h, 16)); doc.setFillColor(...c); doc.circle(cx + 1.5, cy - 1, 1.6, 'F');
+      doc.setTextColor(40); doc.text(`${e.nome}: ${n}`, cx + 5, cy);
+    });
     doc.setFontSize(7); doc.setTextColor(110);
-    const notas = ['Número no mapa = linha da tabela (ordem de chegada). Em alto-mar, a posição é proporcional ao tempo entre o embarque e a chegada prevista.',
-      'Marítimo chega em Santos; aéreo e courier em Guarulhos (ou o destino informado no processo). Rota marítima da Ásia pelo Cabo da Boa Esperança.',
+    const notas = ['Número no mapa = linha da tabela (ordem de chegada). Na travessia, a posição é a proporção do tempo entre o embarque e a chegada prevista (a distância foi encurtada).',
+      'Marítimo chega em Santos; aéreo e courier em Guarulhos (ou o destino informado no processo). Nacionalizado (numerário pago) = a caminho da Feromax.',
       itens.some(i => i.aprox) ? 'Fornecedor sem cidade cadastrada: aparece no centro do país (cadastre a cidade em "Editar dados" do processo).' : ''].filter(Boolean);
-    doc.text(notas, x + 80, y0 + 3, { maxWidth: W - 10 - (x + 80) });
+    doc.text(notas, x + 192, 22 + mh + 6, { maxWidth: W - 10 - (x + 192) });
   }
   doc.addPage(); cab();
   const dm = s => s ? s.slice(8, 10) + '/' + s.slice(5, 7) + '/' + s.slice(2, 4) : '—';
