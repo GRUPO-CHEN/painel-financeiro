@@ -862,22 +862,40 @@ function verMapa() { est.mapaDe = est.sub; est.abertoId = null; abrir('mapa'); w
 const dataCpClic = (p, v, prev) => `<span class="${podeEditar() ? 'data-clic' : ''}" ${podeEditar() ? `data-cp="${p.id}" title="Ajustar checkpoints"` : ''}>${v ? dm(v) : prev ? `<span class="nota">${dm(prev)} prev.</span>` : (podeEditar() ? '<span class="nota">informar</span>' : '—')}</span>`;
 
 // ======================= FOB ideal (preço-alvo → quanto pagar no FOB) =======================
-// Histórico do fornecedor: multiplicador = fator de importação ÷ dólar da DUIMP (custo em US$ por US$ de FOB, sem o efeito do câmbio).
-// Volume: mult(F) = a + b ÷ F (F = FOB total do embarque). b vem de todos os processos fechados do mesmo modal (custos fixos:
-// despachante, armazenagem, frete mínimo); a é do fornecedor (impostos e frete dele). Quanto maior o embarque, menor o multiplicador.
+// Custo de um embarque com FOB total F (US$) e dólar d:  mercadoria F·d · frete internacional (% do FOB) · impostos de entrada (% sobre FOB+frete)
+// · custos fixos do embarque em R$ (despachante, armazenagem, SDAS/AFRMM/Siscomex, outras, frete nacional).
+// Multiplicador = custo ÷ (F·d) = (1+frete)·(1+impostos) + fixos ÷ (F·d): os fixos se diluem, então quanto maior o embarque, menor o fator.
+// Os quatro valores vêm da média dos últimos processos fechados do fornecedor no modal e podem ser alterados na tela.
 const medianaDe = l => { const v = l.filter(x => x != null && isFinite(x)).sort((a, b) => a - b); if (!v.length) return null; const m = Math.floor(v.length / 2); return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
-const modalGrupo = m => /mar/i.test(m || '') ? 'Marítimo' : 'Aéreo';
+const mediaDe = l => { const v = l.filter(x => x != null && isFinite(x)); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+const modalGrupo = p => /mar/i.test(p.modal || '') ? 'Marítimo' : (/courier/i.test(p.modal || '') || /dhl|fedex|ups/i.test(p.logistica || '')) ? 'Courier' : 'Aéreo';
+const FIXOS_EMB = ['sdas_afrmm_siscomex', 'armazenagem', 'despachante_valor', 'outras_despesas', 'frete_nacional'];
+const FOBI_ULTIMOS = 5;
 function pontosHistorico() {
   return est.processos.filter(p => baseDe(p.empresa) === 'grupo' && p.status === 'fechado' && nz(p.cambio_di)).map(p => {
     const r = resumo(p); if (!r.fob || !r.fator || r.tipoFator !== 'final') return null;
-    return { p, fob: r.fob, fator: r.fator, dolar: nz(p.cambio_di), mult: r.fator / nz(p.cambio_di), cred: r.total ? (nz(p.ipi) + nz(p.icms)) / r.total : null, modal: modalGrupo(p.modal) };
+    const dolar = nz(p.cambio_di), merc = r.fob * dolar, frete = nz(p.frete_brl), cif = merc + frete;
+    const trib = ['ii', 'ipi', 'pis', 'cofins', 'icms'].reduce((s, k) => s + nz(p[k]), 0);
+    return { p, fob: r.fob, fator: r.fator, dolar, mult: r.fator / dolar, modal: modalGrupo(p),
+      merc, frete: frete / merc, trib: trib / cif, cred: (nz(p.ipi) + nz(p.icms)) / cif, fixos: FIXOS_EMB.reduce((s, k) => s + nz(p[k]), 0),
+      v: { merc, frete, cif, trib, cred: nz(p.ipi) + nz(p.icms) } };
   }).filter(x => x && x.mult > 0.8 && x.mult < 8);
 }
-function ajusteVolume(pts) {   // mínimos quadrados de mult = a + b·(1/F)
-  const v = pts.filter(x => x.fob >= 100 && x.mult < 4.5); if (v.length < 4) return { a: medianaDe(pts.map(x => x.mult)) || 1.8, b: 0, n: v.length };
-  const xs = v.map(x => 1 / x.fob), ys = v.map(x => x.mult), mx = xs.reduce((s, x) => s + x, 0) / xs.length, my = ys.reduce((s, y) => s + y, 0) / ys.length;
-  const sxy = xs.reduce((s, x, i) => s + (x - mx) * (ys[i] - my), 0), sxx = xs.reduce((s, x) => s + (x - mx) ** 2, 0);
-  const b = sxx ? Math.max(0, sxy / sxx) : 0; return { a: my - b * mx, b, n: v.length };
+// média dos últimos processos do fornecedor no modal (sem eles: o fornecedor em qualquer modal; depois: todos do modal).
+// Percentuais ponderados pelo valor (soma ÷ soma), para um embarque pequeno não puxar a média; fixos = média simples por embarque.
+function mediasFornecedor(todos, forn, modal) {
+  const rec = l => [...l].sort((x, y) => String(y.p.data_di || '').localeCompare(String(x.p.data_di || ''))).slice(0, FOBI_ULTIMOS);
+  const doForn = todos.filter(x => x.p.fornecedor === forn), dfm = doForn.filter(x => x.modal === modal);
+  const [base, origem] = dfm.length ? [dfm, 'do fornecedor no ' + modal.toLowerCase()] : doForn.length ? [doForn, 'do fornecedor (outro modal)']
+    : [todos.filter(x => x.modal === modal), 'de todos os fornecedores no ' + modal.toLowerCase()];
+  const u = rec(base), sm = k => u.reduce((s, x) => s + x.v[k], 0), q = (a, b) => u.length && sm(b) ? sm(a) / sm(b) : null;
+  return { u, origem, frete: q('frete', 'merc'), trib: q('trib', 'cif'), cred: q('cred', 'cif'), fixos: mediaDe(u.map(x => x.fixos)) };
+}
+function preencherCustosFobi(f, todos) {
+  const md = mediasFornecedor(todos, f.forn, f.modal);
+  f.frete_pct = md.frete != null ? nf(2).format(md.frete * 100) : ''; f.trib_pct = md.trib != null ? nf(2).format(md.trib * 100) : '';
+  f.cred_pct = md.cred != null ? nf(2).format(md.cred * 100) : ''; f.fixos = md.fixos != null ? nf(2).format(md.fixos) : '';
+  f._custosDe = f.forn + '|' + f.modal;
 }
 function renderFobIdeal(el) {
   usarBase('grupo');
@@ -886,13 +904,15 @@ function renderFobIdeal(el) {
   const familias = Object.keys(est.aliquotas).sort();
   const f = est.fobi || (est.fobi = { forn: fornCom[0] || '', modal: 'Marítimo', emp: 0, familia: '', codigo: '', fob_atual: '', preco_atual: '', preco_alvo: '', margem: '',
     comissao: nf(2).format(nz(cfg.comissao) * 100), desconto: '', dolar: est.cambioRef ? nf(4).format(est.cambioRef) : '', pedido_atual: '', pedido_novo: '' });
+  if (f._custosDe !== f.forn + '|' + f.modal) preencherCustosFobi(f, todos);
+  const md = mediasFornecedor(todos, f.forn, f.modal);
   const inp = (k, rot, o = {}) => `<label${o.largo ? ' style="grid-column:span 2"' : ''}><span>${rot}</span><input data-fi="${k}" ${o.num ? 'inputmode="decimal"' : ''} value="${esc(f[k] ?? '')}" placeholder="${esc(o.ph || '')}"></label>`;
   const sel = (k, rot, ops) => `<label><span>${rot}</span><select data-fi="${k}">${ops.map(([v, n]) => `<option value="${esc(v)}" ${String(v) === String(f[k]) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
   el.innerHTML = `<div class="card">
     <div class="topo"><h2>FOB ideal · quanto pagar no fornecedor para vender pelo preço que eu quero</h2><span class="nota">usa o histórico de importações fechadas do fornecedor e a precificação</span></div>
     <div class="calc-grade">
       ${sel('forn', 'Fornecedor (com histórico)', fornCom.map(x => [x, `${x} (${todos.filter(t => t.p.fornecedor === x).length})`]))}
-      ${sel('modal', 'Modal', [['Marítimo', 'Marítimo'], ['Aéreo', 'Aéreo / courier']])}
+      ${sel('modal', 'Modal', [['Marítimo', 'Marítimo'], ['Aéreo', 'Aéreo (carga)'], ['Courier', 'Courier (DHL)']])}
       ${sel('emp', 'Vender pela empresa', emps.length ? emps.map((e, i) => [i, e.nome + (e.regime === 'simples' ? ' (Simples)' : '')]) : [[0, '— configure na precificação —']])}
       ${sel('familia', 'Tipo de produto (impostos de saída e desconto)', [['', '—'], ...familias.map(x => [x, x])])}
       ${inp('codigo', 'Produto (opcional)', { ph: 'ex.: DC-110-S' })}
@@ -901,56 +921,66 @@ function renderFobIdeal(el) {
       ${inp('margem', 'Margem 2 desejada (%)', { num: true, ph: 'vazio = a mesma de hoje' })}${inp('comissao', 'Comissão (%)', { num: true })}${inp('desconto', 'Desconto (%)', { num: true, ph: 'vazio = o do tipo' })}
       ${inp('dolar', 'Dólar (R$)', { num: true })}${inp('pedido_atual', 'Embarque de hoje: FOB total (US$)', { num: true, ph: 'vazio = o típico do fornecedor' })}${inp('pedido_novo', 'Embarque maior: FOB total (US$)', { num: true, ph: 'opcional' })}
     </div></div>
+    <div class="card">
+      <div class="topo"><h2>Custos da importação</h2><span class="nota">${md.u.length ? `média dos últimos ${md.u.length} processo(s) fechado(s) ${esc(md.origem)} · pode alterar` : 'sem histórico: preencha'} <a href="#" id="fiMedia">voltar à média</a></span></div>
+      <div class="calc-grade">
+        ${inp('fixos', 'Custos fixos por embarque (R$)', { num: true, ph: 'despachante, armazenagem, taxas, frete nacional' })}
+        ${inp('frete_pct', 'Frete internacional (% do FOB)', { num: true })}
+        ${inp('trib_pct', 'Impostos de entrada (% sobre FOB + frete)', { num: true, ph: 'II, IPI, PIS, COFINS, ICMS' })}
+        ${inp('cred_pct', 'Créditos IPI + ICMS (% sobre FOB + frete)', { num: true })}
+      </div>
+      <div class="nota" style="margin-top:6px">Custos fixos = despachante + armazenagem + SDAS/AFRMM/Siscomex + outras despesas + frete nacional: o mesmo valor por embarque, então pesam menos quanto maior o embarque. Frete e impostos acompanham o FOB.</div>
+    </div>
     <div id="fiRes"></div>`;
   const conta = () => {
     const N = k => { const v = numCalc(f[k]); return temValor(f[k]) && isFinite(v) ? v : null; };
-    const modal = f.modal, doModal = todos.filter(x => x.modal === modal), fit = ajusteVolume(doModal);
-    const doForn = todos.filter(x => x.p.fornecedor === f.forn), dfm = doForn.filter(x => x.modal === modal);
-    const a = medianaDe(dfm.map(x => x.mult - fit.b / x.fob)) ?? (doForn.length ? medianaDe(doForn.map(x => x.mult - fit.b / x.fob)) : null) ?? fit.a;
-    const mult = F => a + fit.b / Math.max(F, 50);
-    const credPct = medianaDe(doForn.map(x => x.cred)) ?? medianaDe(todos.map(x => x.cred)) ?? 0.12;
+    const modal = f.modal, doForn = todos.filter(x => x.p.fornecedor === f.forn), dfm = doForn.filter(x => x.modal === modal);
+    const fr = (N('frete_pct') || 0) / 100, tr = (N('trib_pct') || 0) / 100, cr = (N('cred_pct') || 0) / 100, fixos = N('fixos') || 0;
     const emp = emps[Number(f.emp)] || { nome: '—', credito: true }, credito = !!emp.credito;
     const st = f.familia ? saidaTipo(f.familia) : { total: 0, desconto: 0, cadastrado: false };
     const imp = f.familia ? impostosSaida(emp, f.familia) : (emp.regime === 'simples' ? nz(emp.aliquota) : null);
     const com = (N('comissao') || 0) / 100, desc = N('desconto') != null ? N('desconto') / 100 : st.desconto, dolar = N('dolar');
+    const mult = F => (1 + fr) * (1 + tr) + fixos / (Math.max(F, 50) * dolar);
+    const credPct = F => cr * (1 + fr) / mult(F);   // créditos como parte do custo total
     const F1 = N('pedido_atual') || medianaDe(dfm.map(x => x.fob)) || medianaDe(doForn.map(x => x.fob)) || 5000, Fm = N('pedido_novo');
     const fobA = N('fob_atual'), pA = N('preco_atual'), alvo = N('preco_alvo');
-    const custo = (fob, F) => fob * dolar * mult(F), credU = c => c * credPct;
+    const custo = (fob, F) => fob * dolar * mult(F), credU = (c, F) => c * credPct(F);
     let m = N('margem') != null ? N('margem') / 100 : null, mHoje = null;
-    if (fobA && pA && dolar && imp != null) { const c = custo(fobA, F1); mHoje = margemDoPreco(pA, c, credU(c), imp, credito, com, desc); if (m == null) m = mHoje; }
+    if (fobA && pA && dolar && imp != null) { const c = custo(fobA, F1); mHoje = margemDoPreco(pA, c, credU(c, F1), imp, credito, com, desc); if (m == null) m = mHoje; }
     const faltando = [!f.forn && 'fornecedor', imp == null && 'tipo de produto', !dolar && 'dólar', !alvo && 'preço que quero', m == null && 'margem (ou FOB e preço atuais)'].filter(Boolean);
-    const fobIdeal = F => alvo * (1 - m - imp - com) * (1 - desc) / (dolar * mult(F) * (1 - (credito ? credPct : 0)));
+    const fobIdeal = F => alvo * (1 - m - imp - com) * (1 - desc) / (dolar * mult(F) * (1 - (credito ? credPct(F) : 0)));
     const tamanhos = [...new Set([F1, Fm, 2000, 5000, 10000, 20000, 50000].filter(Boolean).map(x => Math.round(x)))].sort((x, y) => x - y);
     const pc1 = v => v == null || !isFinite(v) ? '—' : nf(1).format(v * 100) + '%';
     $('#fiRes').innerHTML = `
     ${faltando.length ? `<div class="card"><div class="nota verm">Para calcular, informe: ${faltando.join(', ')}.</div></div>` : `
     <div class="kpis">
       ${kpi('FOB ideal no embarque de hoje', `US$ ${nf(4).format(fobIdeal(F1))}`, `embarque de ${U0(F1)} · ${fobA ? `hoje ${U(fobA)}: ${pc1(fobIdeal(F1) / fobA - 1)}` : 'por unidade'}`)}
-      ${Fm ? kpi('FOB ideal no embarque maior', `US$ ${nf(4).format(fobIdeal(Fm))}`, `embarque de ${U0(Fm)} · ${fobA ? pc1(fobIdeal(Fm) / fobA - 1) + ' sobre o atual' : ''}`) : ''}
-      ${kpi('Fator previsto', FT(mult(F1) * dolar), `multiplicador ${nf(3).format(mult(F1))} × dólar ${nf(4).format(dolar)}`)}
+      ${Fm ? kpi('FOB ideal no embarque maior', `US$ ${nf(4).format(fobIdeal(Fm))}`, `embarque de ${U0(Fm)} · fator ${FT(mult(Fm) * dolar)}${fobA ? ' · ' + pc1(fobIdeal(Fm) / fobA - 1) + ' sobre o atual' : ''}`) : ''}
+      ${kpi('Fator previsto (hoje)', FT(mult(F1) * dolar), `multiplicador ${nf(3).format(mult(F1))} × dólar ${nf(4).format(dolar)}`)}
       ${kpi('Margem 2 usada', pc1(m), mHoje != null ? `a de hoje: ${pc1(mHoje)}` : 'informada')}
     </div>
-    <div class="card"><div class="topo"><h2>Quanto maior o embarque, mais dá para pagar no FOB</h2><span class="nota">${esc(f.codigo || 'produto')} · vender por ${R(alvo)} pela ${esc(emp.nome)} · impostos de saída ${pc1(imp)} · comissão ${pc1(com)} · desconto ${pc1(desc)} · créditos IPI+ICMS ${credito ? pc1(credPct) + ' do custo' : 'não usa'}</span></div>
-      <div class="tabela-wrap"><table><thead><tr><th class="n">FOB total do embarque</th><th class="n">Multiplicador</th><th class="n">Fator</th><th class="n">FOB ideal US$/un.</th><th class="n">Custo un. R$</th>${fobA ? '<th class="n">x FOB atual</th>' : ''}<th class="n">Confere: preço de tabela</th></tr></thead><tbody>
-      ${tamanhos.map(F => { const fi = fobIdeal(F), c = custo(fi, F), pt = precoTabela(c, credU(c), imp, credito, m, com, desc);
-        return `<tr${F === F1 ? ' style="font-weight:650"' : ''}><td class="n">${U0(F)}${F === F1 ? ' <span class="nota">hoje</span>' : F === Fm ? ' <span class="nota">maior</span>' : ''}</td><td class="n">${nf(3).format(mult(F))}</td><td class="n">${FT(mult(F) * dolar)}</td>
+    <div class="card"><div class="topo"><h2>Quanto maior o embarque, mais dá para pagar no FOB</h2><span class="nota">${esc(f.codigo || 'produto')} · vender por ${R(alvo)} pela ${esc(emp.nome)} · impostos de saída ${pc1(imp)} · comissão ${pc1(com)} · desconto ${pc1(desc)} · créditos IPI+ICMS ${credito ? pc1(cr) + ' sobre FOB + frete' : 'não usa'}</span></div>
+      <div class="tabela-wrap"><table><thead><tr><th class="n">FOB total do embarque</th><th class="n">Fixos por US$ de FOB</th><th class="n">Multiplicador</th><th class="n">Fator</th><th class="n">FOB ideal US$/un.</th><th class="n">Custo un. R$</th>${fobA ? '<th class="n">x FOB atual</th>' : ''}<th class="n">Confere: preço de tabela</th></tr></thead><tbody>
+      ${tamanhos.map(F => { const fi = fobIdeal(F), c = custo(fi, F), pt = precoTabela(c, credU(c, F), imp, credito, m, com, desc);
+        return `<tr${F === F1 ? ' style="font-weight:650"' : ''}><td class="n">${U0(F)}${F === F1 ? ' <span class="nota">hoje</span>' : F === Fm ? ' <span class="nota">maior</span>' : ''}</td><td class="n">${R(fixos / F)}</td><td class="n">${nf(3).format(mult(F))}</td><td class="n">${FT(mult(F) * dolar)}</td>
           <td class="n"><b>${nf(4).format(fi)}</b></td><td class="n">${F2.format(c)}</td>${fobA ? `<td class="n ${fi < fobA ? 'verm' : 'verde'}">${pc1(fi / fobA - 1)}</td>` : ''}<td class="n">${R(pt)}</td></tr>`; }).join('')}</tbody></table></div>
-      <div class="nota" style="margin-top:6px">Multiplicador = custo total em R$ ÷ (FOB × dólar), do histórico. Pela curva dos processos ${modal === 'Marítimo' ? 'marítimos' : 'aéreos'} fechados (${fit.n}), cada embarque tem cerca de ${U0(fit.b)} de custos fixos que se diluem no FOB: por isso o embarque maior permite pagar mais por unidade.</div>
+      <div class="nota" style="margin-top:6px">Multiplicador = (1 + frete) × (1 + impostos de entrada) + custos fixos ÷ (FOB total × dólar). Com ${R(fixos)} de fixos por embarque, cada US$ 1.000 a mais no embarque baixa o peso dos fixos: por isso o embarque maior permite pagar mais por unidade.</div>
     </div>`}
-    <div class="card"><div class="topo"><h2>Histórico de ${esc(f.forn || '—')}</h2><span class="nota">processos fechados · multiplicador = fator ÷ dólar da DUIMP</span></div>
-      <div class="tabela-wrap"><table><thead><tr><th>DUIMP</th><th>Pedido</th><th>Modal</th><th class="n">FOB US$</th><th class="n">Dólar</th><th class="n">Fator</th><th class="n">Multiplicador</th><th class="n">Créditos</th></tr></thead><tbody>
-      ${doForn.length ? doForn.sort((x, y) => String(y.p.data_di || '').localeCompare(String(x.p.data_di || ''))).map(x => `<tr class="clic" data-p="${x.p.id}"><td class="d">${dm(x.p.data_di)}</td><td>${esc(x.p.pedido || '—')}</td><td>${esc(x.p.modal || '—')}</td>
-        <td class="n">${F2.format(x.fob)}</td><td class="n">${nf(4).format(x.dolar)}</td><td class="n">${FT(x.fator)}</td><td class="n">${nf(3).format(x.mult)}</td><td class="n">${pc1(x.cred)}</td></tr>`).join('')
-        : '<tr><td colspan="8" class="vazio">Sem processo fechado deste fornecedor.</td></tr>'}</tbody></table></div>
-      ${dfm.length < 2 ? `<div class="nota" style="margin-top:6px">Pouco histórico deste fornecedor no ${modal.toLowerCase()}: o nível de custo usa ${dfm.length ? 'o que há' : doForn.length ? 'o outro modal' : 'a média de todos os fornecedores'}; confira.</div>` : ''}
+    <div class="card"><div class="topo"><h2>Histórico de ${esc(f.forn || '—')}</h2><span class="nota">processos fechados · em destaque os que entram na média</span></div>
+      <div class="tabela-wrap"><table><thead><tr><th>DUIMP</th><th>Pedido</th><th>Modal</th><th class="n">FOB US$</th><th class="n">Dólar</th><th class="n">Fator</th><th class="n">Frete % FOB</th><th class="n">Impostos %</th><th class="n">Créditos %</th><th class="n">Fixos R$</th></tr></thead><tbody>
+      ${doForn.length ? [...doForn].sort((x, y) => String(y.p.data_di || '').localeCompare(String(x.p.data_di || ''))).map(x => `<tr class="clic" data-p="${x.p.id}"${md.u.includes(x) ? ' style="font-weight:650"' : ''}><td class="d">${dm(x.p.data_di)}</td><td>${esc(x.p.pedido || '—')}</td><td>${esc(x.p.modal || '—')}</td>
+        <td class="n">${F2.format(x.fob)}</td><td class="n">${nf(4).format(x.dolar)}</td><td class="n">${FT(x.fator)}</td><td class="n">${pc1(x.frete)}</td><td class="n">${pc1(x.trib)}</td><td class="n">${pc1(x.cred)}</td><td class="n">${F2.format(x.fixos)}</td></tr>`).join('')
+        : '<tr><td colspan="10" class="vazio">Sem processo fechado deste fornecedor.</td></tr>'}</tbody></table></div>
+      ${dfm.length < 2 ? `<div class="nota" style="margin-top:6px">Pouco histórico deste fornecedor no ${modal.toLowerCase()}: a média usa ${esc(md.origem)}; confira os custos.</div>` : ''}
     </div>`;
     $('#fiRes').querySelectorAll('tr[data-p]').forEach(tr => tr.onclick = () => abrirProcesso(Number(tr.dataset.p)));
   };
   el.querySelectorAll('[data-fi]').forEach(i => i.addEventListener(i.tagName === 'SELECT' ? 'change' : 'input', () => {
     f[i.dataset.fi] = i.value;
-    if (i.dataset.fi === 'familia' && !temValor(f.desconto)) { /* desconto do tipo entra sozinho */ }
+    if (i.dataset.fi === 'forn' || i.dataset.fi === 'modal') return renderFobIdeal(el);   // carrega a média do fornecedor
     conta();
   }));
+  $('#fiMedia').onclick = e => { e.preventDefault(); preencherCustosFobi(f, todos); renderFobIdeal(el); };
   conta();
 }
 
