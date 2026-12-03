@@ -1362,11 +1362,12 @@ function renderDre(el) {
   const f = v => Math.abs(v) < 0.5 ? '–' : R0(v);
   // % de cada linha sobre a receita do próprio mês (como na planilha)
   const pc2 = x => isFinite(x) && Math.abs(x) > 0.00005 ? (x * 100).toFixed(2).replace('.', ',') + '%' : '';
-  const pcM = (v, k, extra = '') => `<td class="n pc${extra}">${gV.rec[k] ? pc2(v / gV.rec[k]) : ''}</td>`;
-  const cel = (a, neg) => (cfg.meses ? idxs.map(k => `<td class="n ${neg && a[k] < 0 ? 'neg' : ''}">${f(a[k])}</td>${pcM(a[k], k)}`).join('') : '')
+  // base = a receita do mês; no CMV de cada família, a venda da própria família (custo ÷ venda daquela família)
+  const pcM = (v, k, extra = '', base) => { const b = base ? base[k] : gV.rec[k]; return `<td class="n pc${extra}">${b ? pc2(v / b) : ''}</td>`; };
+  const cel = (a, neg, base) => (cfg.meses ? idxs.map(k => `<td class="n ${neg && a[k] < 0 ? 'neg' : ''}">${f(a[k])}</td>${pcM(a[k], k, '', base)}`).join('') : '')
     + `<td class="n ${neg && tot(a) < 0 ? 'neg' : ''}"><b>${f(tot(a))}</b></td><td class="n">${f(med(a))}</td>`
-    + (sepAt ? `<td class="n parcial ${neg && a[iAtual] < 0 ? 'neg' : ''}">${f(a[iAtual])}</td>${pcM(a[iAtual], iAtual, ' parcial')}` : '')
-    + `<td class="n pc">${recT ? pc2(tot(a) / recT) : ''}</td>`;
+    + (sepAt ? `<td class="n parcial ${neg && a[iAtual] < 0 ? 'neg' : ''}">${f(a[iAtual])}</td>${pcM(a[iAtual], iAtual, ' parcial', base)}` : '')
+    + `<td class="n pc">${base ? (tot(base) ? pc2(tot(a) / tot(base)) : '') : recT ? pc2(tot(a) / recT) : ''}</td>`;
   const linhas = []; let sep = false;
   for (const g of DRE_GRUPOS) {
     if (g.fora && !gC[g.id].length) continue;
@@ -1379,7 +1380,7 @@ function renderDre(el) {
       linhas.push(`<tr data-pai="${g.id}"${h}><td style="padding-left:26px">${esc(c === 'CMV' ? 'Custo das mercadorias vendidas' : descConta(c))} <span class="sub">${c === 'CMV' ? '' : c}</span></td>${cel(porConta.get(c))}</tr>`);
       if (c === '10.01.01' || c === 'CMV') {
         const fams = [...porFam.entries()].filter(([k]) => k.startsWith(c + '|')).sort((a, b) => Math.abs(tot(b[1])) - Math.abs(tot(a[1])));
-        for (const [k, a] of fams) linhas.push(`<tr data-pai="${g.id}"${h}><td style="padding-left:46px" class="sub">${esc(k.split('|')[1])}</td>${cel(a)}</tr>`);
+        for (const [k, a] of fams) linhas.push(`<tr data-pai="${g.id}"${h}><td style="padding-left:46px" class="sub"${c === 'CMV' ? ' title="% sobre a venda da própria família"' : ''}>${esc(k.split('|')[1])}</td>${cel(a, false, c === 'CMV' ? (porFam.get('10.01.01|' + k.split('|')[1]) || new Array(meses.length).fill(0)) : null)}</tr>`);
       }
     }
   }
@@ -1401,7 +1402,7 @@ function renderDre(el) {
       <button class="chip" id="dreAbrir">Expandir tudo</button><button class="chip" id="dreFechar">Recolher tudo</button>
       <button class="chip" id="drePdf" title="Últimos 12 meses fechados e o ano vigente, das empresas marcadas">📄 PDF para o consultor</button>
     </div>
-    <div class="nota">Competência (data de emissão) · ${rotPer}${notaIr} · clique num grupo para abrir as contas</div>
+    <div class="nota">Competência (data de emissão) · ${rotPer}${notaIr} · clique num grupo para abrir as contas · no CMV por família, o % é sobre a venda da própria família</div>
     ${!nM ? '<div class="vazio">Selecione pelo menos um mês no período.</div>' : `<div class="tabela-wrap rolagem"><table class="dre">
       <thead><tr><th>Conta</th>${cfg.meses ? idxs.map(k => `<th class="n">${rotMes(meses[k])}</th><th class="n pc">%</th>`).join('') : ''}<th class="n">Total</th><th class="n">Média/mês</th>${sepAt ? `<th class="n parcial">${rotMes(mesHoje)} parcial</th><th class="n pc parcial">%</th>` : ''}<th class="n pc">% total</th></tr></thead>
       <tbody>${linhas.join('')}</tbody>
