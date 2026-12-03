@@ -1467,7 +1467,9 @@ async function pdfDre(btn) {
       const head1 = ['', ...cols.flatMap(c => c.t === 'med' ? ['MÉDIA'] : c.t === 'tot' ? [idxs.length === 12 ? 'ANUAL' : 'TOTAL', ''] : [rotMes(meses[c.k]) + (c.parcial ? ' parc.' : ''), ''])];
       // linha de detalhe sem nenhum valor no período: não sai
       const vazia = a => idxs.every(k => Math.abs(a[k]) < 0.5) && !(sepAt && Math.abs(a[iAtual]) >= 0.5);
-      const lin = (nome, a, estilo) => ({ estilo, vazia: (estilo === 'fam' || estilo === 'conta') && vazia(a), c: [nome, ...cols.flatMap(c => c.t === 'med' ? [n0(med(a))] : c.t === 'tot' ? [n0(tot(a)), pc(tot(a), recT)] : [n0(a[c.k]), pc(a[c.k], rec[c.k])])] });
+      // base do %: a receita do mês; no CMV de cada família, a venda da própria família (custo ÷ venda daquela família)
+      const lin = (nome, a, estilo, base) => { const bm = base || rec, bt = base ? tot(base) : recT;
+        return { estilo, vazia: (estilo === 'fam' || estilo === 'conta') && vazia(a), c: [nome, ...cols.flatMap(c => c.t === 'med' ? [n0(med(a))] : c.t === 'tot' ? [n0(tot(a)), pc(tot(a), bt)] : [n0(a[c.k]), pc(a[c.k], bm[c.k])])] }; };
       const famLinhas = conta => [...porFam.entries()].filter(([k]) => k.startsWith(conta + '|')).sort((x, y) => Math.abs(tot(y[1])) - Math.abs(tot(x[1])));
       const body = [];
       const MAIUSC = { rec: 'RECEITAS', imp: '(-) IMPOSTOS SOBRE VENDAS', cmv: '(-) CMV' };
@@ -1481,7 +1483,7 @@ async function pdfDre(btn) {
           for (const c of gC.rec.filter(c => c !== '10.01.01')) body.push(lin(descConta(c), porConta.get(c), 'fam'));
           continue;
         }
-        if (g.id === 'cmv') { for (const [k, a] of famLinhas('CMV')) body.push(lin(k.split('|')[1], a, 'fam')); continue; }
+        if (g.id === 'cmv') { for (const [k, a] of famLinhas('CMV')) body.push(lin(k.split('|')[1], a, 'fam', porFam.get('10.01.01|' + k.split('|')[1]) || new Array(meses.length).fill(0))); continue; }
         for (const c of gC[g.id].sort((x, y) => Math.abs(tot(porConta.get(y))) - Math.abs(tot(porConta.get(x)))))
           body.push(lin(descConta(c), porConta.get(c), 'conta'));
       }
@@ -1511,7 +1513,7 @@ async function pdfDre(btn) {
         },
       });
       const y = doc.lastAutoTable.finalY + 5;
-      const notas = ['Competência (data de emissão). Valores em R$; o % ao lado de cada valor é sobre a receita do mês. Transferências entre contas (08.01 e 11.01.98) ficam fora do DRE.',
+      const notas = ['Competência (data de emissão). Valores em R$; o % ao lado de cada valor é sobre a receita do mês, menos no CMV de cada família, que é sobre a venda da própria família. Transferências entre contas (08.01 e 11.01.98) ficam fora do DRE.',
         sepAt ? `${rotMes(meses[iAtual])} é parcial (mês em andamento): fica fora do ${idxs.length === 12 ? 'anual' : 'total'} e da média.${D.notaIr ? D.notaIr.replace(/^ · [^:]+:/, ' IRPJ/CSLL provisionados:') : ''}` : ''].filter(Boolean);
       doc.setFontSize(7.5); doc.setTextColor(110);
       notas.forEach((n, i) => { if (y + i * 4 < H - 12) doc.text(n, 12, y + i * 4, { maxWidth: W - 24 }); });
