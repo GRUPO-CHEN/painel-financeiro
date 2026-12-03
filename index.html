@@ -2591,7 +2591,7 @@ function renderUsuarios(el) {
         <td>${emps.map(([c, n]) => `<label><input type="checkbox" class="u-emp" value="${c}" ${(u.empresas || []).includes(Number(c)) ? 'checked' : ''}>${esc(n)}</label>`).join('')}</td>
         <td><input type="checkbox" class="u-editor" ${u.editor ? 'checked' : ''}></td>
         <td><input type="checkbox" class="u-admin" ${u.admin ? 'checked' : ''}></td>
-        <td><button class="u-salvar">Salvar</button> <span class="msg-ok u-msg" style="margin:0"></span></td>
+        <td style="white-space:nowrap"><button class="u-salvar">Salvar</button> ${est.perfil && u.id === est.perfil.id ? '' : '<button class="btn-perigo u-excluir" title="Apaga o login e as permissões desta pessoa">Excluir</button>'} <span class="msg-ok u-msg" style="margin:0"></span></td>
       </tr>`).join('')}</tbody>
     </table></div>
   </div>`;
@@ -2616,6 +2616,14 @@ function renderUsuarios(el) {
     }
     tr.querySelector('.u-msg').textContent = 'Salvo';
     setTimeout(() => { const m = tr.querySelector('.u-msg'); if (m) m.textContent = ''; }, 2500);
+  });
+  el.querySelectorAll('.u-excluir').forEach(b => b.onclick = async () => {
+    const tr = b.closest('tr'), u = est.usuarios.find(x => String(x.id) === tr.dataset.u);
+    if (!await confirmar('Excluir usuário', `Excluir <b>${esc(u.nome || u.email)}</b> (${esc(u.email || '')})? O login e as permissões são apagados e a pessoa não entra mais no painel. Não dá para desfazer: para voltar, crie o usuário de novo. Se for só pausar, desmarque "Ativo".`, 'Excluir')) return;
+    if (est.demo) { est.usuarios = est.usuarios.filter(x => x !== u); return renderUsuarios(el); }
+    const { error } = await sb.rpc('excluir_usuario', { p_id: u.id });
+    if (error) return mostrarErro(error.message);
+    est.usuarios = est.usuarios.filter(x => x !== u); renderUsuarios(el);
   });
   const bNovo = el.querySelector('#btnNovoUsuario');
   if (bNovo) bNovo.onclick = () => formNovoUsuario(el);
