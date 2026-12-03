@@ -18,11 +18,13 @@ function script(src) {
   return new Promise((ok, erro) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => erro(new Error('não carregou ' + src)); document.head.appendChild(s); });
 }
 let MUNDO = null;
-async function preparar() {
+async function preparar(soDesenho) {
   if (!g.d3) await script(LIBS.d3);
   if (!g.topojson) await script(LIBS.topo);
-  if (!g.jspdf) await script(LIBS.jspdf);
-  if (!g.jspdf.jsPDF.API.autoTable) await script(LIBS.auto);
+  if (!soDesenho) {
+    if (!g.jspdf) await script(LIBS.jspdf);
+    if (!g.jspdf.jsPDF.API.autoTable) await script(LIBS.auto);
+  }
   if (!MUNDO) { const t = await fetch(LIBS.mundo).then(r => { if (!r.ok) throw new Error('mapa do mundo indisponível'); return r.json(); }); MUNDO = g.topojson.feature(t, t.objects.countries); }
 }
 
@@ -231,7 +233,22 @@ function desenharMapa(itens) {
     return pCN([it.pos.lon, it.pos.lat]);
   };
   marcadores(ctx, itens, ondeX, 21);
-  return { url: ctx0.toDataURL('image/jpeg', 0.9), w: W, h: H };
+  return { cv: ctx0, w: W, h: H };
+}
+
+// processos numerados pela ordem de chegada, com etapa e posição
+const chegadaDe = x => x.p.cp_chegada_ef || x.p.cp_chegada_prev || x.p.previsao_chegada || '9999';
+function montarItens(lista, hoje) {
+  const itens = lista.map(x => ({ ...x, ...posicionar({ ...x, hoje }) }))
+    .sort((a, b) => chegadaDe(a).localeCompare(chegadaDe(b)) || a.p.id - b.p.id);
+  itens.forEach((it, i) => { it.n = i + 1; });
+  return itens;
+}
+// para a tela: devolve o desenho (canvas) e os itens com a posição de cada número (it.xy, em pixels do desenho)
+async function tela(lista, hoje) {
+  await preparar(true);
+  const itens = montarItens(lista, hoje), m = desenharMapa(itens);
+  return { canvas: m.cv, itens, raio: 21, w: m.w, h: m.h };
 }
 
 // ---------------- PDF ----------------
@@ -239,11 +256,9 @@ function desenharMapa(itens) {
 async function gerarPdf(lista, op) {
   await preparar();
   const hoje = op.hoje;
-  const chegada = x => x.p.cp_chegada_ef || x.p.cp_chegada_prev || x.p.previsao_chegada || '9999';
-  const itens = lista.map(x => ({ ...x, ...posicionar({ ...x, hoje }) }))
-    .sort((a, b) => chegada(a).localeCompare(chegada(b)) || a.p.id - b.p.id);
-  itens.forEach((it, i) => { it.n = i + 1; });
-  const img = desenharMapa(itens);
+  const chegada = chegadaDe;
+  const itens = montarItens(lista, hoje);
+  const m = desenharMapa(itens), img = { url: m.cv.toDataURL('image/jpeg', 0.9), w: m.w, h: m.h };
   const doc = new g.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), AZUL = [31, 78, 180];
   const cab = () => {
@@ -294,7 +309,7 @@ async function gerarPdf(lista, op) {
   return { doc, itens };
 }
 
-const API = { gerarPdf, posicionar, achar, rota, aoLongo, ETAPAS, LUGARES };
+const API = { gerarPdf, tela, montarItens, posicionar, achar, rota, aoLongo, ETAPAS, LUGARES };
 g.MapaImportacoes = API;
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);
